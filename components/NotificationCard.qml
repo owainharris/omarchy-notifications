@@ -55,6 +55,7 @@ Item {
     if (composing) {
       instruction.clear()
       discover.running = true
+      Qt.callLater(function() { if (root.composing) instruction.forceActiveFocus() })
     }
   }
   Component.onDestruction: if (isBanner && composing) replyFocusChanged(false)
@@ -88,6 +89,75 @@ Item {
   readonly property color borderNormal: isCritical && service ? service.dangerInk : service ? service.outline : textMuted
   readonly property real cardRadius: Style.space(service ? service.design.radius : 10)
   readonly property real inset: Style.space(service ? service.design.cardPadding : 11)
+  // Floating mode: no drawer box behind the card, so it carries its own elevation.
+  readonly property bool floating: !isBanner && !!service && service.showDrawerBackground === false
+  readonly property color tileInk: isCritical ? themeDangerInk : themeAccentInk
+  readonly property bool hot: cardHover.hovered || snoozing
+
+  // Card motion (hover fades) follows the drawer's Open animation setting.
+  function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
+
+  function sendToAgent() {
+    if (discover.running || picker.currentIndex < 0) return
+    Quickshell.execDetached([root.agentHelper, "--send", Policy.agentPrompt(entry,
+      picker.currentIndex > 0 ? picker.currentText : "", instruction.text)])
+    root.composing = false
+  }
+
+  // Rounded pill used for every card action: ghost by default, tinted or filled accent.
+  component Pill: Rectangle {
+    id: pill
+    property string glyph: ""
+    property string label: ""
+    property bool filled: false
+    property bool tinted: false
+    property bool danger: false
+    property bool active: false
+    property bool iconOnly: false
+    signal hit()
+    readonly property color tone: danger ? root.themeDangerInk : root.themeAccentInk
+    height: Style.space(24)
+    width: iconOnly ? height : pillRow.implicitWidth + Style.space(18)
+    radius: height / 2
+    color: filled ? (pillHover.hovered ? Qt.lighter(tone, 1.08) : tone)
+      : (tinted || active) ? Util.alpha(tone, pillHover.hovered ? 0.24 : 0.14)
+      : pillHover.hovered ? (danger ? Util.alpha(tone, 0.18) : Util.alpha(root.textPrimary, 0.12))
+      : Util.alpha(root.textPrimary, 0.05)
+    border.width: filled ? 0 : 1
+    border.color: (tinted || active) ? Util.alpha(tone, 0.45) : Util.alpha(root.textPrimary, pillHover.hovered ? 0.22 : 0.13)
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Behavior on color { ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+    Row {
+      id: pillRow
+      anchors.centerIn: parent
+      spacing: Style.space(5)
+      Text {
+        visible: pill.glyph.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: pill.glyph
+        color: pill.filled ? root.themeOnAccent : (pill.tinted || pill.active || (pill.danger && pillHover.hovered)) ? pill.tone : root.textPrimary
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+      Text {
+        visible: !pill.iconOnly && pill.label.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: pill.label
+        color: pill.filled ? root.themeOnAccent : (pill.tinted || pill.active || (pill.danger && pillHover.hovered)) ? pill.tone : root.textPrimary
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        font.weight: pill.filled || pill.tinted ? Font.DemiBold : Font.Medium
+      }
+    }
+    HoverHandler { id: pillHover; cursorShape: Qt.PointingHandCursor }
+    MouseArea {
+      anchors.fill: parent
+      onClicked: function(mouse) { mouse.accepted = true; pill.hit() }
+    }
+  }
 
   implicitHeight: cardRect.implicitHeight
   height: implicitHeight
@@ -133,21 +203,61 @@ Item {
     onTriggered: root.copiedCode = ""
   }
 
+  // Elevation for floating mode: two soft offset layers under the card.
+  Rectangle {
+    visible: root.floating
+    anchors.fill: cardRect
+    anchors.topMargin: Style.space(2)
+    anchors.bottomMargin: -Style.space(6)
+    anchors.leftMargin: Style.space(2)
+    anchors.rightMargin: Style.space(2)
+    radius: root.cardRadius + Style.space(2)
+    color: Qt.rgba(0, 0, 0, 0.14)
+  }
+  Rectangle {
+    visible: root.floating
+    anchors.fill: cardRect
+    anchors.topMargin: Style.space(1)
+    anchors.bottomMargin: -Style.space(2)
+    radius: root.cardRadius
+    color: Qt.rgba(0, 0, 0, 0.22)
+  }
+
   Rectangle {
     id: cardRect
     anchors.left: parent.left
     anchors.right: parent.right
-    implicitHeight: contentCol.implicitHeight + 2 * root.inset
+    implicitHeight: bodyRow.implicitHeight + 2 * root.inset
     radius: root.cardRadius
-    color: cardHover.hovered ? root.surfaceHoverBg : root.surfaceBg
+    color: root.isCritical
+      ? Qt.tint(root.surfaceBg, Util.alpha(root.themeDangerInk, cardHover.hovered ? 0.15 : 0.10))
+      : cardHover.hovered ? root.surfaceHoverBg : root.surfaceBg
     border.width: root.service ? root.service.design.thickness : 1
-    border.color: root.borderNormal
+    border.color: root.isCritical
+      ? Util.alpha(root.themeDangerInk, cardHover.hovered ? 0.55 : 0.38)
+      : cardHover.hovered ? Qt.tint(root.borderNormal, Util.alpha(root.textPrimary, 0.22)) : root.borderNormal
 
     Behavior on color {
-      ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+      ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic }
+    }
+    Behavior on border.color {
+      ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic }
     }
 
     HoverHandler { id: cardHover }
+
+    // Urgent rail
+    Rectangle {
+      visible: root.isCritical
+      x: Math.max(1, cardRect.border.width)
+      anchors.top: parent.top
+      anchors.bottom: parent.bottom
+      anchors.topMargin: Math.round(root.cardRadius * 0.7)
+      anchors.bottomMargin: Math.round(root.cardRadius * 0.7)
+      width: Style.space(3)
+      radius: width / 2
+      color: root.themeDangerInk
+    }
 
     MouseArea {
       anchors.fill: parent
@@ -166,205 +276,185 @@ Item {
       }
     }
 
+    Row {
+      id: bodyRow
+      x: root.inset
+      y: root.inset
+      width: parent.width - 2 * root.inset
+      spacing: Style.space(10)
+
+    // App icon tile
+    Rectangle {
+      id: iconBox
+      width: Style.space(32)
+      height: width
+      radius: Style.space(9)
+      color: Util.alpha(root.tileInk, 0.15)
+      border.width: 1
+      border.color: Util.alpha(root.tileInk, 0.22)
+      clip: true
+
+      Image {
+        id: appImg
+        anchors.fill: parent
+        anchors.margins: Style.space(5)
+        source: root.iconSource()
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        cache: false
+        sourceSize.width: Style.space(44)
+        sourceSize.height: Style.space(44)
+        visible: status === Image.Ready
+      }
+
+      Text {
+        anchors.centerIn: parent
+        visible: appImg.status !== Image.Ready
+        textFormat: Text.PlainText
+        text: root.isCritical ? "!" : root.appInitial()
+        color: root.tileInk
+        font.family: Style.font.family
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+      }
+    }
+
     Column {
       id: contentCol
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.margins: root.inset
-      spacing: Style.space(7)
+      width: bodyRow.width - iconBox.width - bodyRow.spacing
+      spacing: Style.space(4)
 
-      // Top metadata row: app icon + app name + time + hover actions (mute, close)
-      Row {
+      // Meta row: unread dot + APP NAME + stack count, trailing time / close
+      Item {
         id: headerRow
         width: parent.width
-        spacing: Style.space(8)
+        height: Style.space(18)
 
-        // App icon / avatar
-        Rectangle {
-          id: iconBox
-          width: Style.space(22)
-          height: Style.space(22)
-          radius: Style.space(6)
-          anchors.verticalCenter: parent.verticalCenter
-          color: Util.alpha(root.isCritical ? root.themeDangerInk : root.themeAccentInk, 0.16)
-          clip: true
-
-          Image {
-            id: appImg
-            anchors.fill: parent
-            anchors.margins: Style.space(2)
-            source: root.iconSource()
-            fillMode: Image.PreserveAspectFit
-            asynchronous: true
-            cache: false
-            sourceSize.width: Style.space(36)
-            sourceSize.height: Style.space(36)
-            visible: status === Image.Ready
-          }
-
-          Text {
-            anchors.centerIn: parent
-            visible: appImg.status !== Image.Ready
-            textFormat: Text.PlainText
-            text: root.appInitial()
-            color: root.isCritical ? root.themeDangerInk : root.themeAccentInk
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            font.bold: true
-          }
-        }
-
-        // App name + unread dot
         Row {
-          width: Math.max(Style.space(40), headerRow.width - iconBox.width - trailingMeta.width - Style.space(16))
+          anchors.left: parent.left
+          anchors.right: trailingMeta.left
+          anchors.rightMargin: Style.space(8)
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(5)
+          spacing: Style.space(6)
 
           Rectangle {
+            id: unreadDot
             visible: root.unread || root.isInteractive
             width: Style.space(6)
-            height: Style.space(6)
+            height: width
             radius: width / 2
             anchors.verticalCenter: parent.verticalCenter
-            color: root.isCritical ? root.themeDangerInk : root.themeAccentInk
+            color: root.tileInk
           }
 
           Text {
-            width: parent.width - (root.unread || root.isInteractive ? Style.space(12) : 0)
+            id: appLabel
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, parent.width - (unreadDot.visible ? unreadDot.width + parent.spacing : 0)
+              - (stackChip.visible ? stackChip.width + parent.spacing : 0))
             textFormat: Text.PlainText
-            text: String(entry.app || "System")
+            text: String(entry.app || "System").toUpperCase()
             color: root.textMuted
             font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
+            font.pixelSize: Style.font.caption
             font.weight: Font.DemiBold
+            font.letterSpacing: 0.4
             elide: Text.ElideRight
+          }
+
+          // Stack indicator: layers glyph + total count + chevron (click card to drill in)
+          Rectangle {
+            id: stackChip
+            visible: root.showStackHint && root.stackExtraCount > 0
+            anchors.verticalCenter: parent.verticalCenter
+            height: Style.space(18)
+            width: stackChipRow.implicitWidth + Style.space(12)
+            radius: height / 2
+            color: root.stackHasPendingAsk ? root.themeAccentInk : Util.alpha(root.themeAccentInk, 0.14)
+            border.width: root.stackHasPendingAsk ? 0 : 1
+            border.color: Util.alpha(root.themeAccentInk, 0.40)
+            Accessible.role: Accessible.StaticText
+            Accessible.name: (root.stackExtraCount + 1) + " notifications in this stack"
+            Row {
+              id: stackChipRow
+              anchors.centerIn: parent
+              spacing: Style.space(3)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "\u{f09fe}" // md-layers-outline
+                color: root.stackHasPendingAsk ? root.themeOnAccent : root.themeAccentInk
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: Commons.I18n.formatNumber(root.stackExtraCount + 1)
+                color: root.stackHasPendingAsk ? root.themeOnAccent : root.themeAccentInk
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.weight: Font.Bold
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "\u{f0142}" // md-chevron-right
+                color: root.stackHasPendingAsk ? root.themeOnAccent : root.themeAccentInk
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+            }
           }
         }
 
-        // Trailing: timestamp or hover quick buttons (mute app, dismiss)
-        Row {
+        Item {
           id: trailingMeta
+          anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(4)
+          width: Math.max(timeLabel.implicitWidth, closeDot.width)
+          height: parent.height
 
           Text {
-            visible: !cardHover.hovered
+            id: timeLabel
+            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
+            opacity: cardHover.hovered ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
             textFormat: Text.PlainText
             text: root.formatAgo()
             color: root.textMuted
             font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
+            font.pixelSize: Style.font.caption
           }
 
-          // Snooze (visible on hover): opens the inline snooze row
+          // Round close, fades in over the timestamp on hover
           Rectangle {
-            visible: cardHover.hovered && root.allowSnooze
-            width: Style.space(22)
-            height: Style.space(20)
-            radius: Style.space(5)
-            color: root.snoozing ? Util.alpha(root.themeAccentInk, 0.2) : snoozeHover.hovered ? Util.alpha(root.textPrimary, 0.14) : "transparent"
-            Accessible.role: Accessible.Button
-            Accessible.name: "Snooze"
-
-            HoverHandler { id: snoozeHover }
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u{f068e}" // md-alarm-snooze
-              color: root.snoozing ? root.themeAccentInk : snoozeHover.hovered ? root.textPrimary : root.textMuted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-            }
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: function(mouse) {
-                mouse.accepted = true
-                root.snoozing = !root.snoozing
-              }
-            }
-          }
-
-          // Hide popup (banners only): leaves it in the center
-          Rectangle {
-            visible: cardHover.hovered && root.isBanner
-            width: Style.space(22)
-            height: Style.space(20)
-            radius: Style.space(5)
-            color: hideHover.hovered ? Util.alpha(root.textPrimary, 0.14) : "transparent"
-            Accessible.role: Accessible.Button
-            Accessible.name: "Hide popup"
-
-            HoverHandler { id: hideHover }
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u{f06d1}" // md-eye-off-outline
-              color: hideHover.hovered ? root.textPrimary : root.textMuted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-            }
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: function(mouse) {
-                mouse.accepted = true
-                root.hidePopupRequested()
-              }
-            }
-          }
-
-          // Quick Mute App button (visible on hover)
-          Rectangle {
-            visible: cardHover.hovered
-            width: Style.space(22)
-            height: Style.space(20)
-            radius: Style.space(5)
-            color: muteHover.hovered ? Util.alpha(root.textPrimary, 0.14) : "transparent"
-
-            HoverHandler { id: muteHover }
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u{f009b}" // md-bell-off-outline
-              color: muteHover.hovered ? root.textPrimary : root.textMuted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-            }
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: function(mouse) {
-                mouse.accepted = true
-                root.muteAppRequested()
-              }
-            }
-          }
-
-          // Quick Close / Clear button (visible on hover)
-          Rectangle {
-            visible: cardHover.hovered
-            width: Style.space(22)
-            height: Style.space(20)
-            radius: Style.space(5)
-            color: closeHover.hovered ? Util.alpha(root.themeDangerInk, 0.22) : "transparent"
-
+            id: closeDot
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(20)
+            height: width
+            radius: width / 2
+            opacity: cardHover.hovered ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+            color: closeDotHover.hovered ? Util.alpha(root.themeDangerInk, 0.22) : Util.alpha(root.textPrimary, 0.10)
+            border.width: 1
+            border.color: Util.alpha(root.textPrimary, 0.14)
             Accessible.role: Accessible.Button
             Accessible.name: "Close notification"
-            HoverHandler { id: closeHover }
+            HoverHandler { id: closeDotHover; cursorShape: Qt.PointingHandCursor }
             Text {
               anchors.centerIn: parent
               textFormat: Text.PlainText
               text: "\u{f0156}" // md-close
-              color: closeHover.hovered ? root.themeDangerInk : root.textMuted
+              color: closeDotHover.hovered ? root.themeDangerInk : root.textPrimary
               font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.caption
             }
             MouseArea {
               anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
               onClicked: function(mouse) {
                 mouse.accepted = true
                 root.clearRequested()
@@ -373,7 +463,6 @@ Item {
           }
         }
       }
-
       Row {
         width: parent.width
         layoutDirection: entry.isMedia ? Qt.LeftToRight : Qt.RightToLeft
@@ -508,33 +597,66 @@ Item {
         }
       }
 
-      Button {
-        text: root.composing ? "Cancel" : "Agent"
-        onClicked: root.composing = !root.composing
-      }
-      Column {
+      // Send-to-agent composer
+      Rectangle {
         visible: root.composing
         width: parent.width
-        spacing: Style.space(4)
-        Label {
-          width: parent.width
-          textFormat: Text.PlainText
-          wrapMode: Text.WrapAnywhere
-          maximumLineCount: 5
-          elide: Text.ElideRight
-          color: root.textPrimary
-          text: "Send to Agent · Page " + (entry.sourcePage || "unknown") + "\n" +
-                (entry.app || "") + " · " + (entry.summary || "") + "\n" + (entry.body || "")
-        }
-        ComboBox { id: picker; width: parent.width; model: root.skills; popup.height: Style.space(168); popup.popupType: Popup.Item; Accessible.name: "Skill" }
-        TextField { id: instruction; width: parent.width; maximumLength: 4000; placeholderText: "What should the agent do? (optional)" }
-        Button {
-          text: "Send to default agent"
-          enabled: !discover.running && picker.currentIndex >= 0
-          onClicked: {
-            Quickshell.execDetached([root.agentHelper, "--send", Policy.agentPrompt(entry,
-              picker.currentIndex > 0 ? picker.currentText : "", instruction.text)])
-            root.composing = false
+        height: composerCol.implicitHeight + Style.space(16)
+        radius: Style.space(10)
+        color: Util.alpha(root.textPrimary, 0.05)
+        border.width: 1
+        border.color: Util.alpha(root.themeAccentInk, 0.35)
+        Column {
+          id: composerCol
+          x: Style.space(8)
+          y: Style.space(8)
+          width: parent.width - Style.space(16)
+          spacing: Style.space(6)
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: "\u{f0674}  Send to Agent \u00b7 Page " + (entry.sourcePage || "unknown")
+            color: root.themeAccentInk
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+          }
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 4
+            elide: Text.ElideRight
+            color: root.textMuted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            text: (entry.app || "") + " \u00b7 " + (entry.summary || "") + "\n" + (entry.body || "")
+          }
+          ComboBox { id: picker; width: parent.width; model: root.skills; popup.height: Style.space(168); popup.popupType: Popup.Item; Accessible.name: "Skill" }
+          TextField {
+            id: instruction
+            width: parent.width
+            maximumLength: 4000
+            placeholderText: "What should the agent do? (Enter to send)"
+            // Enter / Return sends straight away and closes the composer.
+            Keys.onReturnPressed: function(event) { event.accepted = true; root.sendToAgent() }
+            Keys.onEnterPressed: function(event) { event.accepted = true; root.sendToAgent() }
+            Keys.onEscapePressed: root.composing = false
+          }
+          Row {
+            spacing: Style.space(6)
+            Pill {
+              filled: true
+              glyph: "\u{f0674}"
+              label: "Send to default agent"
+              opacity: !discover.running && picker.currentIndex >= 0 ? 1 : 0.5
+              onHit: root.sendToAgent()
+            }
+            Pill {
+              label: "Cancel"
+              onHit: root.composing = false
+            }
           }
         }
       }
@@ -559,8 +681,8 @@ Item {
             readonly property bool isPrimary: !isDecline && (index === 0 || /^(approve|accept|allow|yes|ok|confirm)$/i.test(actId))
 
             height: Style.space(26)
-            width: actText.implicitWidth + Style.space(18)
-            radius: Style.space(6)
+            width: actText.implicitWidth + Style.space(20)
+            radius: height / 2
             color: {
               if (isPrimary) return actHover.hovered ? Qt.lighter(root.themeAccentInk, 1.08) : root.themeAccentInk
               if (isDecline) return actHover.hovered ? Util.alpha(root.themeDangerInk, 0.22) : Util.alpha(root.themeDangerInk, 0.10)
@@ -601,8 +723,8 @@ Item {
         Rectangle {
           visible: root.isLive && root.hasInlineReply && !root.replyOnly && !root.replyOpen
           height: Style.space(26)
-          width: replyToggleTxt.implicitWidth + Style.space(16)
-          radius: Style.space(6)
+          width: replyToggleTxt.implicitWidth + Style.space(20)
+          radius: height / 2
           color: replyToggleHover.hovered ? Util.alpha(root.textPrimary, 0.14) : Util.alpha(root.textPrimary, 0.07)
           border.width: 1
           border.color: Util.alpha(root.textPrimary, 0.18)
@@ -642,7 +764,7 @@ Item {
         Rectangle {
           width: parent.width - sendBtn.width - Style.space(6)
           height: Style.space(28)
-          radius: Style.space(6)
+          radius: height / 2
           color: Util.alpha(root.themeOnAccent, 0.72)
           border.width: 1
           border.color: replyInput.activeFocus ? root.themeAccentInk : Util.alpha(root.textPrimary, 0.22)
@@ -650,8 +772,8 @@ Item {
           TextInput {
             id: replyInput
             anchors.fill: parent
-            anchors.leftMargin: Style.space(8)
-            anchors.rightMargin: Style.space(8)
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
             verticalAlignment: TextInput.AlignVCenter
             color: root.textPrimary
             selectionColor: Util.alpha(root.themeAccentInk, 0.35)
@@ -699,9 +821,9 @@ Item {
 
         Rectangle {
           id: sendBtn
-          width: sendTxt.implicitWidth + Style.space(16)
+          width: sendTxt.implicitWidth + Style.space(20)
           height: Style.space(28)
-          radius: Style.space(6)
+          radius: height / 2
           readonly property bool canSend: replyInput.text.trim().length > 0
           color: canSend
             ? (sendHover.hovered ? Qt.lighter(root.themeAccentInk, 1.08) : root.themeAccentInk)
@@ -754,9 +876,9 @@ Item {
             id: presetChip
             required property int modelData
             required property int index
-            width: presetText.implicitWidth + Style.space(14)
+            width: presetText.implicitWidth + Style.space(16)
             height: Style.space(24)
-            radius: Style.space(6)
+            radius: height / 2
             color: presetHover.hovered ? Util.alpha(root.themeAccentInk, 0.22) : Util.alpha(root.themeAccentInk, index === 0 ? 0.16 : 0.08)
             border.width: 1
             border.color: Util.alpha(root.themeAccentInk, index === 0 ? 0.55 : 0.3)
@@ -793,20 +915,22 @@ Item {
           validator: IntValidator { bottom: 1; top: 1440 }
           Accessible.name: "Custom snooze minutes"
           background: Rectangle {
-            radius: Style.space(6)
+            radius: height / 2
             color: Util.alpha(root.textPrimary, 0.05)
             border.width: snoozeMinutes.activeFocus ? 2 : 1
             border.color: snoozeMinutes.activeFocus ? root.themeAccentInk : Util.alpha(root.textPrimary, 0.16)
           }
           onActiveFocusChanged: if (root.isBanner) root.replyFocusChanged(activeFocus)
-          onAccepted: if (acceptableInput) root.requestSnooze(Number(text))
+          // Enter / Return snoozes for the typed minutes straight away.
+          Keys.onReturnPressed: function(event) { event.accepted = true; if (acceptableInput) root.requestSnooze(Number(text)) }
+          Keys.onEnterPressed: function(event) { event.accepted = true; if (acceptableInput) root.requestSnooze(Number(text)) }
         }
         Rectangle {
           id: snoozeConfirm
           readonly property bool ready: snoozeMinutes.acceptableInput && snoozeMinutes.text.length > 0
           width: snoozeConfirmText.implicitWidth + Style.space(16)
           height: Style.space(24)
-          radius: Style.space(6)
+          radius: height / 2
           opacity: ready ? 1 : 0.45
           color: root.themeAccentInk
           Accessible.role: Accessible.Button
@@ -830,25 +954,79 @@ Item {
         }
       }
 
-      // macOS-style collapsed stack footer line ("4 more from Cursor")
-      Row {
+      // Pill row. At rest: Ask Agent / Diagnose with AI. On hover the same slot
+      // cross-fades to Snooze, Mute, Agent, Close, so the card never changes height.
+      Item {
+        id: pillArea
+        visible: !entry.isMedia
         width: parent.width
-        spacing: Style.space(6)
-        visible: root.showStackHint && root.stackExtraCount > 0
+        height: Style.space(24) + Style.space(6)
+        readonly property bool labelled: width >= Style.space(root.isBanner ? 330 : 270)
 
-        Text {
-          textFormat: Text.PlainText
-          text: root.strings
-            ? root.strings.tn("action.expandFrom", root.stackExtraCount)
-                .arg(Commons.I18n.formatNumber(root.stackExtraCount))
-                .arg(String(entry.app || "App"))
-            : (root.stackExtraCount + " more from " + String(entry.app || "App"))
-          color: root.stackHasPendingAsk ? root.themeAccentInk : root.textMuted
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          font.weight: root.stackHasPendingAsk ? Font.DemiBold : Font.Normal
+        Row {
+          id: restPills
+          y: Style.space(6)
+          spacing: Style.space(6)
+          opacity: root.hot ? 0 : 1
+          enabled: !root.hot
+          visible: opacity > 0
+          Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+          Pill {
+            glyph: "\u{f0674}"
+            label: root.composing ? "Cancel" : root.isCritical ? "Diagnose with AI" : "Ask Agent"
+            filled: root.isCritical && !root.composing
+            tinted: !root.isCritical || root.composing
+            onHit: root.composing = !root.composing
+          }
+        }
+
+        Row {
+          id: hoverPills
+          y: Style.space(6)
+          spacing: Style.space(5)
+          opacity: root.hot ? 1 : 0
+          enabled: root.hot
+          visible: opacity > 0
+          Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+          Pill {
+            visible: root.allowSnooze
+            glyph: "\u{f068e}" // md-alarm-snooze
+            label: "Snooze"
+            active: root.snoozing
+            iconOnly: !pillArea.labelled
+            onHit: root.snoozing = !root.snoozing
+          }
+          Pill {
+            glyph: "\u{f009b}" // md-bell-off-outline
+            label: "Mute"
+            iconOnly: !pillArea.labelled
+            onHit: root.muteAppRequested()
+          }
+          Pill {
+            glyph: "\u{f0674}"
+            label: root.composing ? "Cancel" : root.isCritical ? "Diagnose" : "Agent"
+            filled: root.isCritical && !root.composing
+            active: root.composing
+            iconOnly: !pillArea.labelled
+            onHit: root.composing = !root.composing
+          }
+          Pill {
+            visible: root.isBanner
+            glyph: "\u{f06d1}" // md-eye-off-outline
+            label: "Hide"
+            iconOnly: !pillArea.labelled
+            onHit: root.hidePopupRequested()
+          }
+          Pill {
+            glyph: "\u{f0156}" // md-close
+            label: "Close"
+            danger: true
+            iconOnly: !pillArea.labelled
+            onHit: root.clearRequested()
+          }
         }
       }
+    }
     }
   }
 }

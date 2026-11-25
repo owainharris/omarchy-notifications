@@ -16,6 +16,11 @@ Panel {
   readonly property color themeOnAccent: svc ? svc.onAccent : Commons.Color.background
   readonly property color themeDangerInk: svc ? svc.dangerInk : Commons.Color.urgent
   readonly property color themeAccentInk: svc ? svc.accentInk : Commons.Color.accent
+  readonly property color themeMutedInk: svc ? svc.mutedInk : Util.alpha(themeInk, 0.7)
+  readonly property color themeCard: svc ? svc.cardSurface : Commons.Color.popups.background
+  // Floating mode: no drawer box; header becomes a pill bar and cards sit on the wallpaper.
+  readonly property bool floatingMode: !!svc && svc.showDrawerBackground === false
+  readonly property string openAnim: svc ? svc.openAnimation : "Fan"
 
   moduleName: "kudos.notifications"
   ipcTarget: "kudos.notifications"
@@ -94,13 +99,33 @@ Panel {
     }
     function close(): string { root.close(); return "ok" }
   }
+  // Drives the drawer's group drill-in from scripts and tests: focusGroup takes a
+  // group key or an app name ("ghostty"), back returns to the overview.
+  ShellIpc {
+    target: "kudos.notifications.drawer"
+    function focusGroup(key: string): string {
+      var want = String(key || "").toLowerCase()
+      for (var i = 0; i < root.groups.length; i++) {
+        var g = root.groups[i]
+        if (String(g.groupKey || "").toLowerCase() === want || String(g.appKey || "").toLowerCase() === want
+            || String(g.appName || "").toLowerCase() === want) {
+          if (!root.opened) root.open()
+          root.focusGroup(String(g.groupKey || ""))
+          return "ok"
+        }
+      }
+      return "not found"
+    }
+    function back(): string { root.unfocusGroup(); return "ok" }
+  }
   property bool searching: false
   property string searchQuery: ""
   property bool focusDrawerOpen: false
   property string muteTargetAppKey: ""
   property string muteTargetAppName: ""
   property bool confirmClearPending: false
-  property var expandedGroups: ({})
+  // Drill-in: when set, the drawer shows only this group, cascading its cards in.
+  property string focusedGroupKey: ""
   property double now: Date.now()
 
   readonly property var entries: svc ? svc.activeEntries : []
@@ -128,15 +153,98 @@ Panel {
   }
 
   readonly property var groups: Policy.buildGroups(filteredEntries, readMark)
-
-  function isGroupExpanded(gk) {
-    return !!expandedGroups[gk]
+  // Arrived since the drawer was last opened (unreadCount resets on open).
+  readonly property int newCount: {
+    var n = 0
+    for (var i = 0; i < filteredEntries.length; i++) {
+      var e = filteredEntries[i]
+      if (!e.quiet && Number(e.ts || 0) > readMark) n++
+    }
+    return n
   }
 
-  function toggleGroupExpanded(gk) {
-    var next = Object.assign({}, expandedGroups)
-    next[gk] = !next[gk]
-    expandedGroups = next
+  readonly property var focusedGroup: {
+    if (!focusedGroupKey) return null
+    for (var i = 0; i < groups.length; i++) {
+      if (String(groups[i].groupKey || "") === focusedGroupKey) return groups[i]
+    }
+    return null
+  }
+  // Clearing (or filtering away) every item in the focused group returns to the overview.
+  onFocusedGroupChanged: if (focusedGroupKey && !focusedGroup) unfocusGroup()
+
+  // ---- open / drill-in motion. Durations follow the Open animation setting
+  // (root.motion: "None" = instant), not Style.duration, so the fan still runs
+  // on desktops that keep Hyprland animations off.
+  property double cascadeAt: 0
+  property int cascadeStep: 40
+  property real contentReveal: 1
+  NumberAnimation {
+    id: contentAnim
+    target: root
+    property: "contentReveal"
+    from: 0
+    to: 1
+    duration: root.motion(root.openAnim === "Scale" ? 180 : 200)
+    easing.type: Easing.OutCubic
+  }
+
+  function motion(ms) { return root.openAnim === "None" ? 0 : ms }
+
+  function cascade(rep, step) {
+    if (!rep) return
+    var animate = root.openAnim !== "None"
+    root.cascadeAt = animate ? Date.now() : 0
+    root.cascadeStep = step
+    for (var i = 0; i < rep.count; i++) {
+      var it = rep.itemAt(i)
+      if (!it) continue
+      if (animate) it.play(i, step)
+      else it.settle()
+    }
+  }
+
+  function focusGroup(gk) {
+    if (!gk) return
+    root.cascadeAt = root.openAnim !== "None" ? Date.now() : 0
+    root.cascadeStep = 35
+    focusedGroupKey = gk
+    focusFlick.contentY = 0
+    if (root.openAnim !== "None") { focusBar.reveal = 0; focusBarAnim.restart() } else focusBar.reveal = 1
+    cascade(focusRepeater, 35)
+  }
+
+  function unfocusGroup() {
+    if (!focusedGroupKey) return
+    focusedGroupKey = ""
+    cascade(groupRepeater, 35)
+  }
+
+  function playOpen() {
+    if (root.openAnim === "Slide" || root.openAnim === "Scale") {
+      contentReveal = 0
+      contentAnim.restart()
+    } else {
+      contentAnim.stop()
+      contentReveal = 1
+    }
+    if (root.openAnim === "Fan") cascade(focusedGroupKey ? focusRepeater : groupRepeater, 40)
+    else cascade(null, 40)
+  }
+
+  function toggleSearch() {
+    root.searching = !root.searching
+    if (root.searching) Qt.callLater(function() { searchInput.forceActiveFocus() })
+    else root.searchQuery = ""
+  }
+
+  function requestClearAll() {
+    if (root.pendingAsks > 0 && !root.confirmClearPending) {
+      root.confirmClearPending = true
+    } else {
+      root.confirmClearPending = false
+      if (root.svc) root.svc.clearAll()
+    }
   }
 
   function openAppMute(appKey, appName) {
@@ -158,7 +266,9 @@ Panel {
       readMark = svc ? svc.lastSeen : 0
       confirmClearPending = false
       if (svc) svc.markSeen()
+      playOpen()
     } else {
+      focusedGroupKey = ""
       settingsOpen = false
       searching = false
       searchQuery = ""
@@ -217,6 +327,166 @@ Panel {
     visible: false
   }
 
+  // ------------------------------------------------------------- header building blocks
+  component RoundBtn: Rectangle {
+    id: rb
+    property string glyph: ""
+    property string label: ""
+    property bool on: false
+    signal hit()
+    width: Style.space(30)
+    height: width
+    radius: width / 2
+    color: on ? Util.alpha(root.themeAccentInk, 0.20)
+      : rbHover.hovered ? Util.alpha(root.themeInk, 0.12) : Util.alpha(root.themeInk, 0.05)
+    border.width: 1
+    border.color: on ? Util.alpha(root.themeAccentInk, 0.5) : Util.alpha(root.themeInk, rbHover.hovered ? 0.2 : 0.12)
+    Behavior on color { ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Text {
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: rb.glyph
+      color: rb.on ? root.themeAccentInk : root.themeInk
+      font.family: Style.font.family
+      font.pixelSize: Style.font.subtitle
+    }
+    HoverHandler { id: rbHover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: rb.hit() }
+  }
+
+  component GhostPill: Rectangle {
+    id: gp
+    property string glyph: ""
+    property string label: ""
+    property bool danger: false
+    property bool on: false
+    property real pad: Style.space(22)
+    signal hit()
+    readonly property color tone: danger ? root.themeDangerInk : root.themeAccentInk
+    readonly property bool lit: on || (danger && gpHover.hovered)
+    height: Style.space(28)
+    width: gpRow.implicitWidth + pad
+    radius: height / 2
+    color: on ? Util.alpha(tone, 0.20)
+      : gpHover.hovered ? (danger ? Util.alpha(tone, 0.16) : Util.alpha(root.themeInk, 0.12))
+      : Util.alpha(root.themeInk, 0.04)
+    border.width: 1
+    border.color: lit ? Util.alpha(tone, 0.5) : Util.alpha(root.themeInk, gpHover.hovered ? 0.2 : 0.13)
+    Behavior on color { ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Row {
+      id: gpRow
+      anchors.centerIn: parent
+      spacing: Style.space(5)
+      Text {
+        visible: gp.glyph.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: gp.glyph
+        color: gp.lit ? gp.tone : root.themeInk
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+      Text {
+        visible: gp.label.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: gp.label
+        color: gp.lit ? gp.tone : root.themeInk
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        font.weight: Font.Medium
+      }
+    }
+    HoverHandler { id: gpHover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: gp.hit() }
+  }
+
+  component SegItem: Rectangle {
+    id: si
+    property string glyph: ""
+    property string label: ""
+    property bool on: false
+    property bool iconOnly: false
+    signal hit()
+    height: parent ? parent.height : Style.space(24)
+    width: siRow.implicitWidth + (iconOnly ? Style.space(16) : Style.space(22))
+    radius: height / 2
+    color: on ? Qt.tint(root.themeCard, Util.alpha(root.themeAccentInk, 0.24))
+      : siHover.hovered ? Util.alpha(root.themeInk, 0.07) : "transparent"
+    border.width: on ? 1 : 0
+    border.color: Util.alpha(root.themeAccentInk, 0.45)
+    Behavior on color { ColorAnimation { duration: root.motion(140); easing.type: Easing.OutCubic } }
+    Accessible.role: Accessible.RadioButton
+    Accessible.checked: on
+    Accessible.name: label
+    Row {
+      id: siRow
+      anchors.centerIn: parent
+      spacing: Style.space(4)
+      Text {
+        visible: si.glyph.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: si.glyph
+        color: si.on ? root.themeAccentInk : root.themeMutedInk
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+      Text {
+        visible: !si.iconOnly && si.label.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: si.label
+        color: si.on ? root.themeInk : root.themeMutedInk
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        font.weight: si.on ? Font.DemiBold : Font.Normal
+      }
+    }
+    HoverHandler { id: siHover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: si.hit() }
+  }
+
+  // All | P# scope plus the Focus toggle, in one segmented capsule.
+  component ScopeSeg: Rectangle {
+    id: ss
+    property bool compact: false
+    height: Style.space(28)
+    width: ssRow.implicitWidth + Style.space(4)
+    radius: height / 2
+    color: Util.alpha(root.themeInk, 0.05)
+    border.width: 1
+    border.color: Util.alpha(root.themeInk, 0.12)
+    Row {
+      id: ssRow
+      x: Style.space(2)
+      y: Style.space(2)
+      height: parent.height - Style.space(4)
+      SegItem {
+        label: "All"
+        on: !root.currentPageOnly
+        onHit: if (root.svc) root.svc.setCurrentPageOnly(false)
+      }
+      SegItem {
+        visible: root.currentPage > 0
+        label: "P" + root.currentPage
+        on: root.currentPageOnly
+        onHit: if (root.svc) root.svc.setCurrentPageOnly(true)
+      }
+      SegItem {
+        glyph: root.muted ? "\u{f009b}" : "\u{f0594}" // bell-off / weather-night
+        label: root.muted ? String(root.statusSummary.label || "Muted") : "Focus"
+        iconOnly: ss.compact && !root.muted
+        on: root.muted || root.focusDrawerOpen
+        onHit: root.openGlobalFocus()
+      }
+    }
+  }
+
   // ------------------------------------------------------------- Notification Center Panel
   KeyboardPanel {
     id: panel
@@ -228,6 +498,11 @@ Panel {
     padding: root.svc ? Style.space(root.svc.design.panelPadding) : Style.spacing.popupPadding
     focusTarget: panelCol
     contentWidth: panel.fittedContentWidth(Style.space(root.panelWidth))
+    // Floating mode drops the drawer's outer border with its box.
+    // Settings always keep the solid box and border; background options are drawer-only.
+    borderSpec: root.floatingMode && !root.settingsOpen
+      ? Border.none()
+      : Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
 
     readonly property real usableCardHeight: {
       if (barH >= screenH && root.bar && Number(root.bar.barSize) > 0)
@@ -240,24 +515,53 @@ Panel {
       root.listHeight > 0 ? Math.min(Style.space(root.listHeight), panel.usableCardHeight) : panel.usableCardHeight
     ))
 
+    // Drawer background: theme surface or custom color at the chosen opacity,
+    // transparent in floating mode. Settings always draw the opaque theme surface. The shell's own card fill is cleared so the
+    // opacity really reaches the wallpaper.
     Rectangle {
+      id: panelBg
       anchors.fill: parent
       anchors.margins: -panel.padding
-      color: root.svc ? root.svc.surface : Commons.Color.popups.background
+      color: !root.svc ? Commons.Color.popups.background
+        : root.settingsOpen ? root.svc.surface : root.svc.drawerFill
       radius: Style.cornerRadius
+      readonly property var shellCard: parent && parent.parent && parent.parent.borderSpec !== undefined ? parent.parent : null
+      Binding {
+        target: panelBg.shellCard
+        when: !!panelBg.shellCard
+        property: "color"
+        value: "transparent"
+      }
     }
+
     Column {
       id: panelCol
       width: parent.width
       spacing: Style.space(10)
       focus: true
 
+      // Slide / Scale open motion (Fan staggers the cards instead).
+      opacity: root.contentReveal
+      transform: [
+        Scale {
+          origin.x: panelCol.width
+          origin.y: 0
+          xScale: root.openAnim === "Scale" ? 0.96 + 0.04 * root.contentReveal : 1
+          yScale: root.openAnim === "Scale" ? 0.96 + 0.04 * root.contentReveal : 1
+        },
+        Translate { y: root.openAnim === "Slide" ? -Style.space(16) * (1 - root.contentReveal) : 0 }
+      ]
+
       Keys.onPressed: function(event) {
+        // Return / Enter belong to whichever field has focus (reply, agent
+        // instruction, snooze minutes); the drawer never handles them.
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) return
         if (event.key === Qt.Key_Escape) {
           if (root.settingsOpen) { root.settingsOpen = false; event.accepted = true; return }
           if (root.focusDrawerOpen) { root.focusDrawerOpen = false; event.accepted = true; return }
           if (root.searching) { root.searching = false; root.searchQuery = ""; event.accepted = true; return }
           if (root.confirmClearPending) { root.confirmClearPending = false; event.accepted = true; return }
+          if (root.focusedGroupKey) { root.unfocusGroup(); event.accepted = true; return }
           root.close()
           event.accepted = true
         } else if (event.text === "/" && !root.searching && !root.settingsOpen) {
@@ -279,164 +583,117 @@ Panel {
           onBack: { root.settingsOpen = false; panelCol.forceActiveFocus() }
         }
       }
-      // --------------------------------------------------- Top Header Bar
-      Row {
-        id: topHeader
-        visible: !root.settingsOpen
-        width: parent.width
-        spacing: Style.space(6)
 
-        Text {
-          width: Math.max(Style.space(80), topHeader.width - headerControls.width - Style.space(8))
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: strings.t("title")
-          color: root.themeInk
-          font.family: Style.font.family
-          font.pixelSize: Style.font.subtitle
-          font.weight: Font.DemiBold
-          elide: Text.ElideRight
+      // --------------------------------------------------- Header (drawer mode)
+      Column {
+        id: defaultHeader
+        visible: !root.settingsOpen && !root.floatingMode
+        width: parent.width
+        spacing: Style.space(10)
+
+        Item {
+          width: parent.width
+          height: Style.space(32)
+          Text {
+            anchors.left: parent.left
+            anchors.right: headerBtns.left
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: strings.t("title")
+            color: root.themeInk
+            font.family: Style.font.family
+            font.pixelSize: Style.font.title
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+          }
+          Row {
+            id: headerBtns
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(6)
+            RoundBtn { glyph: "\u{f0349}"; label: "Search"; on: root.searching; onHit: root.toggleSearch() }
+            RoundBtn { glyph: "\u{f08bb}"; label: "Settings"; onHit: root.settingsOpen = true }
+          }
         }
 
-        Row {
-          id: headerControls
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(5)
-
-          // Workspace scope toggle pill (All pages vs Current Page N)
-          Rectangle {
-            visible: root.currentPage > 0
-            height: Style.space(24)
-            width: wsPillTxt.implicitWidth + Style.space(12)
-            radius: height / 2
-            color: root.currentPageOnly
-              ? Util.alpha(root.themeAccentInk, 0.22)
-              : (wsPillHover.hovered ? Util.alpha(root.themeInk, 0.14) : Util.alpha(root.themeInk, 0.06))
-            border.width: 1
-            border.color: root.currentPageOnly ? root.themeAccentInk : Util.alpha(root.themeInk, 0.14)
-            HoverHandler { id: wsPillHover }
-
+        Item {
+          width: parent.width
+          height: Style.space(28)
+          Row {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(10)
+            ScopeSeg {}
             Text {
-              id: wsPillTxt
-              anchors.centerIn: parent
+              visible: root.newCount > 0
+              anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: root.currentPageOnly ? ("P" + root.currentPage) : "All"
-              color: root.currentPageOnly ? root.themeAccentInk : Util.alpha(root.themeInk, 0.8)
+              text: Commons.I18n.formatNumber(root.newCount) + " new"
+              color: root.themeMutedInk
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
-              font.weight: root.currentPageOnly ? Font.DemiBold : Font.Normal
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: if (root.svc) root.svc.setCurrentPageOnly(!root.currentPageOnly)
             }
           }
-
-          // Focus / Mute status chip
-          Rectangle {
-            height: Style.space(24)
-            width: focusChipRow.implicitWidth + Style.space(14)
-            radius: height / 2
-            color: root.muted
-              ? Util.alpha(root.themeAccentInk, 0.22)
-              : (focusChipHover.hovered ? Util.alpha(root.themeInk, 0.14) : Util.alpha(root.themeInk, 0.07))
-            border.width: 1
-            border.color: root.muted ? root.themeAccentInk : Util.alpha(root.themeInk, 0.15)
-            HoverHandler { id: focusChipHover }
-
-            Row {
-              id: focusChipRow
-              anchors.centerIn: parent
-              spacing: Style.space(4)
-              Text {
-                textFormat: Text.PlainText
-                text: root.muted ? "\u{f009b}" : "\u{f0594}" // bell-off / moon
-                color: root.muted ? root.themeAccentInk : Util.alpha(root.themeInk, 0.78)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-              }
-              Text {
-                textFormat: Text.PlainText
-                text: root.muted ? String(root.statusSummary.label || "Muted") : "Focus"
-                color: root.muted ? root.themeAccentInk : root.themeInk
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                font.weight: root.muted ? Font.DemiBold : Font.Normal
-              }
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.openGlobalFocus()
-            }
-          }
-
-          ToolButton {
-            text: "⚙"
-            Accessible.name: "Settings"
-            width: Style.space(26)
-            height: Style.space(26)
-            onClicked: root.settingsOpen = true
-          }
-          // Search toggle
-          Rectangle {
-            width: Style.space(24)
-            height: Style.space(24)
-            radius: Style.space(6)
-            color: root.searching
-              ? Util.alpha(root.themeAccentInk, 0.22)
-              : (searchBtnHover.hovered ? Util.alpha(root.themeInk, 0.12) : "transparent")
-            HoverHandler { id: searchBtnHover }
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u{f0349}" // md-magnify
-              color: root.searching ? root.themeAccentInk : Util.alpha(root.themeInk, 0.78)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
-            }
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                root.searching = !root.searching
-                if (root.searching) Qt.callLater(function() { searchInput.forceActiveFocus() })
-                else root.searchQuery = ""
-              }
-            }
-          }
-
-          // Clear all button
-          Rectangle {
+          GhostPill {
             visible: root.entries.length > 0
-            height: Style.space(24)
-            width: clearAllTxt.implicitWidth + Style.space(12)
-            radius: Style.space(6)
-            color: clearAllHover.hovered ? Util.alpha(root.themeDangerInk, 0.20) : Util.alpha(root.themeInk, 0.06)
-            HoverHandler { id: clearAllHover }
-            Text {
-              id: clearAllTxt
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: strings.t("action.clearAll")
-              color: clearAllHover.hovered ? root.themeDangerInk : Util.alpha(root.themeInk, 0.8)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-            }
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (root.pendingAsks > 0 && !root.confirmClearPending) {
-                  root.confirmClearPending = true
-                } else {
-                  root.confirmClearPending = false
-                  if (root.svc) root.svc.clearAll()
-                }
-              }
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            label: strings.t("action.clearAll")
+            onHit: root.requestClearAll()
+          }
+        }
+      }
+
+      // --------------------------------------------------- Header (floating pill bar)
+      Item {
+        visible: !root.settingsOpen && root.floatingMode
+        width: parent.width
+        height: Style.space(52)
+
+        Rectangle {
+          anchors.fill: floatBar
+          anchors.topMargin: Style.space(3)
+          anchors.bottomMargin: -Style.space(5)
+          radius: floatBar.radius
+          color: Qt.rgba(0, 0, 0, 0.22)
+        }
+        Rectangle {
+          id: floatBar
+          anchors.fill: parent
+          radius: height / 2
+          color: root.themeCard
+          border.width: 1
+          border.color: Util.alpha(root.themeInk, 0.16)
+
+          Text {
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(18)
+            anchors.right: floatTools.left
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: strings.t("title")
+            color: root.themeInk
+            font.family: Style.font.family
+            font.pixelSize: Style.font.subtitle
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+          }
+          Row {
+            id: floatTools
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(5)
+            ScopeSeg { compact: true }
+            RoundBtn { width: Style.space(28); glyph: "\u{f0349}"; label: "Search"; on: root.searching; onHit: root.toggleSearch() }
+            RoundBtn { width: Style.space(28); glyph: "\u{f08bb}"; label: "Settings"; onHit: root.settingsOpen = true }
+            GhostPill {
+              visible: root.entries.length > 0
+              pad: Style.space(18)
+              label: strings.t("action.clearAll")
+              onHit: root.requestClearAll()
             }
           }
         }
@@ -574,38 +831,238 @@ Panel {
       }
 
       // --------------------------------------------------- Empty State
-      Column {
+      Rectangle {
         visible: !root.settingsOpen && root.groups.length === 0
         width: parent.width
-        topPadding: Style.space(28)
-        bottomPadding: Style.space(28)
-        spacing: Style.space(4)
+        height: emptyCol.implicitHeight
+        radius: Style.space(root.svc ? root.svc.design.radius : 10)
+        color: root.floatingMode ? root.themeCard : "transparent"
+        border.width: root.floatingMode ? 1 : 0
+        border.color: Util.alpha(root.themeInk, 0.14)
 
-        Text {
-          anchors.horizontalCenter: parent.horizontalCenter
-          textFormat: Text.PlainText
-          text: root.searching ? strings.t("empty.filtered") : strings.t("empty.title")
-          color: root.themeInk
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-          font.weight: Font.DemiBold
+        Column {
+          id: emptyCol
+          width: parent.width
+          topPadding: Style.space(28)
+          bottomPadding: Style.space(28)
+          spacing: Style.space(4)
+
+          Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            textFormat: Text.PlainText
+            text: root.searching ? strings.t("empty.filtered") : strings.t("empty.title")
+            color: root.themeInk
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.weight: Font.DemiBold
+          }
+
+          Text {
+            visible: !root.searching
+            anchors.horizontalCenter: parent.horizontalCenter
+            textFormat: Text.PlainText
+            text: strings.t("empty.subtitle")
+            color: Util.alpha(root.themeInk, 0.55)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+      }
+
+      // --------------------------------------------------- Focused group (drill-in)
+      Column {
+        id: focusView
+        visible: !root.settingsOpen && !!root.focusedGroup
+        width: parent.width
+        spacing: Style.space(10)
+
+        Rectangle {
+          id: focusBar
+          width: parent.width
+          height: Style.space(44)
+          radius: height / 2
+          color: root.floatingMode ? root.themeCard : Util.alpha(root.themeInk, 0.05)
+          border.width: 1
+          border.color: Util.alpha(root.themeInk, 0.14)
+          property real reveal: 1
+          opacity: reveal
+          transform: Translate { x: Style.space(16) * (1 - focusBar.reveal) }
+          NumberAnimation {
+            id: focusBarAnim
+            target: focusBar
+            property: "reveal"
+            from: 0
+            to: 1
+            duration: root.motion(220)
+            easing.type: Easing.OutCubic
+          }
+          readonly property var g: root.focusedGroup || ({})
+
+          Row {
+            id: focusLead
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(7)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(8)
+            GhostPill {
+              anchors.verticalCenter: parent.verticalCenter
+              glyph: "\u{f0141}" // md-chevron-left
+              label: "Back"
+              pad: Style.space(18)
+              onHit: root.unfocusGroup()
+            }
+            Rectangle {
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(28)
+              height: width
+              radius: Style.space(8)
+              color: Util.alpha(root.themeAccentInk, 0.16)
+              border.width: 1
+              border.color: Util.alpha(root.themeAccentInk, 0.24)
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: String(focusBar.g.appName || "A").trim().charAt(0).toUpperCase()
+                color: root.themeAccentInk
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+                font.bold: true
+              }
+            }
+          }
+          Text {
+            id: focusName
+            anchors.left: focusLead.right
+            anchors.leftMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, focusTools.x - focusCount.width - Style.space(14) - x)
+            textFormat: Text.PlainText
+            text: String(focusBar.g.appName || "App")
+            color: root.themeInk
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+          }
+          Rectangle {
+            id: focusCount
+            anchors.left: focusName.right
+            anchors.leftMargin: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
+            height: Style.space(20)
+            width: Math.max(height, focusCountTxt.implicitWidth + Style.space(12))
+            radius: height / 2
+            color: Util.alpha(root.themeAccentInk, 0.16)
+            border.width: 1
+            border.color: Util.alpha(root.themeAccentInk, 0.4)
+            Text {
+              id: focusCountTxt
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: Commons.I18n.formatNumber(focusBar.g.items ? focusBar.g.items.length : 0)
+              color: root.themeAccentInk
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.weight: Font.Bold
+            }
+          }
+          Row {
+            id: focusTools
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(7)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(5)
+            GhostPill {
+              glyph: "\u{f009b}" // md-bell-off-outline
+              // Icon-only at the default drawer width so the app name has room.
+              label: focusBar.width >= Style.space(460) ? "Mute" : ""
+              pad: label.length > 0 ? Style.space(18) : Style.space(16)
+              onHit: root.openAppMute(String(focusBar.g.appKey || ""), String(focusBar.g.appName || ""))
+            }
+            GhostPill {
+              danger: true
+              label: strings.t("action.clearGroup")
+              pad: Style.space(18)
+              onHit: if (root.svc) root.svc.clearGroup(String(focusBar.g.groupKey || ""))
+            }
+          }
         }
 
-        Text {
-          visible: !root.searching
-          anchors.horizontalCenter: parent.horizontalCenter
-          textFormat: Text.PlainText
-          text: strings.t("empty.subtitle")
-          color: Util.alpha(root.themeInk, 0.55)
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
+        Flickable {
+          id: focusFlick
+          width: parent.width
+          readonly property int maxH: Style.space(root.listHeight > 0 ? root.listHeight : 640)
+          readonly property real contentH: Math.max(focusCol.implicitHeight, focusCol.childrenRect.height)
+          height: Math.min(contentH, maxH)
+          implicitHeight: height
+          contentWidth: width
+          contentHeight: contentH
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: focusCol
+            width: focusFlick.width
+            spacing: Style.space(root.svc ? Math.max(8, root.svc.design.gap) : 8)
+
+            Repeater {
+              id: focusRepeater
+              model: root.focusedGroup ? root.focusedGroup.items : []
+              delegate: NotificationCard {
+                id: focusCard
+                required property var modelData
+                required property int index
+                width: focusCol.width
+                entry: modelData
+                service: root.svc
+                strings: strings
+                now: root.now
+                showBody: root.showBody
+                unread: !modelData.quiet && Number(modelData.ts || 0) > root.readMark
+
+                // Drill-in cascade: y -14 -> 0, scale 0.95 -> 1, opacity 0 -> 1.
+                property real reveal: 1
+                opacity: reveal
+                transform: [
+                  Scale {
+                    origin.x: focusCard.width / 2
+                    origin.y: 0
+                    xScale: 0.95 + 0.05 * focusCard.reveal
+                    yScale: 0.95 + 0.05 * focusCard.reveal
+                  },
+                  Translate { y: -Style.space(14) * (1 - focusCard.reveal) }
+                ]
+                function play(i, step) {
+                  cardAnim.stop()
+                  cardAnim.delay = Policy.fanDelay(i, step)
+                  reveal = 0
+                  cardAnim.start()
+                }
+                function settle() { cardAnim.stop(); reveal = 1 }
+                SequentialAnimation {
+                  id: cardAnim
+                  property int delay: 0
+                  PauseAnimation { duration: root.motion(cardAnim.delay) }
+                  NumberAnimation { target: focusCard; property: "reveal"; to: 1; duration: root.motion(220); easing.type: Easing.OutCubic }
+                }
+                Component.onCompleted: if (root.cascadeAt > 0 && Date.now() - root.cascadeAt < 300) play(index, root.cascadeStep)
+
+                onCardClicked: if (root.svc) root.svc.focusEntryApp(modelData)
+                onClearRequested: if (root.svc) root.svc.clearOne(String(modelData.key || ""))
+                onSnoozeRequested: function(minutes) { if (root.svc) root.svc.snoozeEntries([String(modelData.key || "")], minutes) }
+                onMuteAppRequested: root.openAppMute(String(focusBar.g.appKey || ""), String(focusBar.g.appName || ""))
+                onActionTriggered: function(actionId) { if (root.svc) root.svc.invokeAction(String(modelData.key || ""), actionId) }
+                onReplySubmitted: function(text) { if (root.svc) root.svc.sendReply(String(modelData.key || ""), text) }
+              }
+            }
+          }
         }
       }
 
       // --------------------------------------------------- Grouped Notification List
       Flickable {
         id: groupFlick
-        visible: !root.settingsOpen && root.groups.length > 0
+        visible: !root.settingsOpen && root.groups.length > 0 && !root.focusedGroup
         width: parent.width
         readonly property int maxH: Style.space(root.listHeight > 0 ? root.listHeight : 640)
         readonly property real contentH: Math.max(groupCol.implicitHeight, groupCol.height, groupCol.childrenRect.height)
@@ -619,13 +1076,15 @@ Panel {
         Column {
           id: groupCol
           width: groupFlick.width
-          spacing: Style.space(root.svc ? root.svc.design.groupGap : 10)
+          // Generous separation so a deck's peeking layers never blend into the next card.
+          spacing: Style.space(root.svc ? Math.max(12, root.svc.design.groupGap) : 12)
 
           Repeater {
             id: groupRepeater
             model: root.groups
             delegate: StackedGroup {
               required property var modelData
+              required property int index
               width: groupCol.width
               group: modelData
               service: root.svc
@@ -633,9 +1092,9 @@ Panel {
               now: root.now
               readMark: root.readMark
               showBody: root.showBody
-              expanded: root.isGroupExpanded(String(modelData.groupKey || ""))
+              Component.onCompleted: if (root.cascadeAt > 0 && Date.now() - root.cascadeAt < 300) play(index, root.cascadeStep)
 
-              onToggleExpanded: root.toggleGroupExpanded(String(modelData.groupKey || ""))
+              onFocusRequested: root.focusGroup(String(modelData.groupKey || ""))
               onClearGroupRequested: function(gk) { if (root.svc) root.svc.clearGroup(gk) }
               onClearItemRequested: function(key) { if (root.svc) root.svc.clearOne(key) }
               onSnoozeRequested: function(keys, minutes) { if (root.svc) root.svc.snoozeEntries(keys, minutes) }

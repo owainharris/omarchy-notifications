@@ -1184,6 +1184,183 @@ Item {
         }
 
         Section {
+          id: drawerSection
+          visible: view.tab === 2
+          title: "Drawer"
+          readonly property bool bgOn: view.d.showDrawerBackground !== false
+          // "" = follow the theme surface; the rest are quiet dark/light bases.
+          readonly property var swatches: ["", "#1a1b26", "#16161e", "#24283b", "#1e1e2e", "#2e3440", "#000000", "#f5f5f7"]
+          Group {
+            SettingRow {
+              title: "Show drawer background"
+              subtitle: "Off: cards float on the wallpaper, header becomes a pill bar"
+              rule: false
+              PillToggle {
+                label: "Show drawer background"
+                checked: drawerSection.bgOn
+                onToggled: function(v) { view.designField("showDrawerBackground", v) }
+              }
+            }
+            SettingRow {
+              id: opacityRow
+              title: "Background opacity"
+              dim: !drawerSection.bgOn
+              PxSlider {
+                anchors.verticalCenter: parent.verticalCenter
+                enabled: drawerSection.bgOn
+                opacity: enabled ? 1 : 0.45
+                label: opacityRow.title
+                from: 0; to: 100
+                value: view.d.drawerOpacity
+                onMoved: function(v) { view.designField("drawerOpacity", v) }
+              }
+              ValuePill {
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: drawerSection.bgOn ? 1 : 0.45
+                text: Commons.I18n.formatNumber(view.d.drawerOpacity) + "%"
+              }
+            }
+            Item {
+              width: parent.width
+              height: bgCol.implicitHeight + Style.space(22)
+              Hairline {}
+              Column {
+                id: bgCol
+                x: view.inset
+                y: Style.space(11)
+                width: parent.width - 2 * view.inset
+                spacing: Style.space(9)
+                opacity: drawerSection.bgOn ? 1 : 0.45
+                enabled: drawerSection.bgOn
+                Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+                Item {
+                  width: parent.width
+                  height: Style.space(20)
+                  Label2 { anchors.verticalCenter: parent.verticalCenter; text: "Background color" }
+                  Caption {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: view.d.drawerBgColor ? String(view.d.drawerBgColor).toUpperCase() : "Theme default"
+                  }
+                }
+                Row {
+                  spacing: Style.space(8)
+                  Repeater {
+                    model: drawerSection.swatches
+                    Item {
+                      id: bgSwatch
+                      required property string modelData
+                      readonly property bool on: String(view.d.drawerBgColor || "") === modelData
+                      width: Style.space(28)
+                      height: width
+                      Accessible.role: Accessible.RadioButton
+                      Accessible.checked: on
+                      Accessible.name: modelData ? modelData : "Theme default"
+                      Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: "transparent"
+                        border.width: 2
+                        border.color: view.accent
+                        opacity: bgSwatch.on ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
+                      }
+                      Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: Style.space(4)
+                        radius: width / 2
+                        color: bgSwatch.modelData ? bgSwatch.modelData : view.service.surface
+                        border.width: 1
+                        border.color: Util.alpha(view.ink, 0.28)
+                        Label2 {
+                          visible: !bgSwatch.modelData
+                          anchors.centerIn: parent
+                          text: "A"
+                          font.pixelSize: Style.font.caption
+                          font.weight: Font.DemiBold
+                          color: view.muted
+                        }
+                      }
+                      HoverHandler { cursorShape: Qt.PointingHandCursor }
+                      TapHandler { onTapped: view.designField("drawerBgColor", bgSwatch.modelData) }
+                    }
+                  }
+                }
+                Row {
+                  width: parent.width
+                  spacing: Style.space(6)
+                  Input {
+                    id: drawerHex
+                    width: Style.space(120)
+                    leftPadding: Style.space(30)
+                    placeholderText: "Theme"
+                    text: String(view.d.drawerBgColor || "").toUpperCase()
+                    font.features: { "tnum": 1 }
+                    validator: RegularExpressionValidator { regularExpression: /(#[0-9a-fA-F]{6})?/ }
+                    Accessible.name: "Drawer background hex"
+                    onTextEdited: {
+                      if (text.length === 0) view.designField("drawerBgColor", "")
+                      else if (acceptableInput) view.designField("drawerBgColor", text.toLowerCase())
+                    }
+                    Rectangle {
+                      x: Style.space(9)
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: Style.space(14)
+                      height: width
+                      radius: width / 2
+                      color: view.d.drawerBgColor ? view.d.drawerBgColor : view.service.surface
+                      border.width: 1
+                      border.color: Util.alpha(view.ink, 0.25)
+                    }
+                  }
+                  Rectangle {
+                    height: Style.space(30)
+                    width: drawerPickRow.implicitWidth + Style.space(22)
+                    radius: height / 2
+                    opacity: picker.running ? 0.5 : 1
+                    color: Util.alpha(view.accent, drawerPickArea.containsMouse ? 0.2 : 0.1)
+                    border.width: 1
+                    border.color: Util.alpha(view.accent, 0.55)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Pick drawer color from screen"
+                    Row {
+                      id: drawerPickRow
+                      anchors.centerIn: parent
+                      spacing: Style.space(6)
+                      Label2 { text: "󰈊"; color: view.accent }
+                      Label2 { text: "Pick"; color: view.accent; font.weight: Font.DemiBold }
+                    }
+                    MouseArea {
+                      id: drawerPickArea
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      enabled: !picker.running
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: { picker.target = "drawerBgColor"; view.panelRoot.picking = true; picker.running = true }
+                    }
+                  }
+                }
+              }
+            }
+            SettingRow {
+              title: "Open animation"
+              Segmented {
+                width: Style.space(210)
+                options: ["Fan","Slide","Scale","None"]
+                current: view.d.openAnimation
+                onPicked: function(v) { view.designField("openAnimation", v) }
+              }
+            }
+          }
+          Caption {
+            width: parent.width
+            leftPadding: Style.space(4)
+            wrapMode: Text.WordWrap
+            text: "Fan cascades each card in like a dock folder; Slide and Scale move the whole drawer; None is instant. Applies even when desktop animations are off."
+          }
+        }
+
+        Section {
           visible: view.tab === 2
           title: "Geometry"
           Group {

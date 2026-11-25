@@ -283,3 +283,62 @@ test("snooze minutes clamp, labels and history round-trip", () => {
   assert.equal(rec.snoozedUntil, 123456)
   assert.equal(Policy.fromHistoryRecord({ key: "k", snoozedUntil: "junk" }, "/tmp/x").snoozedUntil, 0)
 })
+
+test("drawer background defaults on and only accepts booleans", () => {
+  assert.equal(Policy.normalizeDesign({}).showDrawerBackground, true)
+  assert.equal(Policy.normalizeDesign({showDrawerBackground:false}).showDrawerBackground, false)
+  assert.equal(Policy.normalizeDesign({showDrawerBackground:true}).showDrawerBackground, true)
+  assert.equal(Policy.normalizeDesign({showDrawerBackground:"false"}).showDrawerBackground, true)
+  assert.equal(Policy.normalizeDesign({showDrawerBackground:0}).showDrawerBackground, true)
+  assert.equal(Policy.normalizePolicy({design:{showDrawerBackground:false}}).design.showDrawerBackground, false)
+})
+
+test("drawer opacity clamps to 0..100 and rounds", () => {
+  assert.equal(Policy.normalizeDesign({}).drawerOpacity, 100)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:72}).drawerOpacity, 72)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:0}).drawerOpacity, 0)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:-15}).drawerOpacity, 0)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:180}).drawerOpacity, 100)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:33.6}).drawerOpacity, 34)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:NaN}).drawerOpacity, 100)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:Infinity}).drawerOpacity, 100)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:"50"}).drawerOpacity, 100)
+  assert.equal(Policy.normalizeDesign({drawerOpacity:true}).drawerOpacity, 100)
+})
+
+test("drawer background color is empty (theme) or #rrggbb", () => {
+  assert.equal(Policy.normalizeDesign({}).drawerBgColor, "")
+  assert.equal(Policy.normalizeDesign({drawerBgColor:""}).drawerBgColor, "")
+  assert.equal(Policy.normalizeDesign({drawerBgColor:"#1A1B26"}).drawerBgColor, "#1a1b26")
+  assert.equal(Policy.normalizeDesign({drawerBgColor:"#abc"}).drawerBgColor, "")
+  assert.equal(Policy.normalizeDesign({drawerBgColor:"red"}).drawerBgColor, "")
+  assert.equal(Policy.normalizeDesign({drawerBgColor:"#1a1b26ff"}).drawerBgColor, "")
+  assert.equal(Policy.normalizeDesign({drawerBgColor:"<img src=x>"}).drawerBgColor, "")
+  assert.equal(Policy.normalizeDesign({drawerBgColor:42}).drawerBgColor, "")
+})
+
+test("open animation normalizes to Fan, Slide, Scale or None", () => {
+  assert.equal(Policy.normalizeDesign({}).openAnimation, "Fan")
+  for (const v of ["Fan","Slide","Scale","None"]) assert.equal(Policy.normalizeDesign({openAnimation:v}).openAnimation, v)
+  assert.equal(Policy.normalizeDesign({openAnimation:"slide"}).openAnimation, "Slide")
+  assert.equal(Policy.normalizeDesign({openAnimation:" SCALE "}).openAnimation, "Scale")
+  assert.equal(Policy.normalizeDesign({openAnimation:"none"}).openAnimation, "None")
+  assert.equal(Policy.normalizeDesign({openAnimation:"bounce"}).openAnimation, "Fan")
+  assert.equal(Policy.normalizeDesign({openAnimation:null}).openAnimation, "Fan")
+  assert.equal(Policy.normalizeDesign({openAnimation:3}).openAnimation, "Fan")
+})
+
+test("fan cascade staggers 40 ms per card and caps at 8", () => {
+  assert.equal(Policy.fanDelay(0), 0)
+  assert.equal(Policy.fanDelay(1), 40)
+  assert.equal(Policy.fanDelay(3), 120)
+  assert.equal(Policy.fanDelay(8), 320)
+  assert.equal(Policy.fanDelay(20), 320)
+  assert.equal(Policy.fanDelay(-2), 0)
+})
+
+test("group drill-in cascade uses a 35 ms step, still capped at 8", () => {
+  assert.equal(Policy.fanDelay(2, 35), 70)
+  assert.equal(Policy.fanDelay(12, 35), 280)
+  assert.equal(Policy.fanDelay(3, -5), 120)
+})

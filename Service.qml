@@ -495,6 +495,17 @@ Item {
   readonly property color accentInk: design.mode === "Custom" ? design.accent : design.mode === "Light" ? "#144a91" : design.mode === "Dark" ? "#9bc8ff" : Commons.Color.accent
   readonly property color dangerInk: design.mode === "Custom" ? design.urgent : design.mode === "Light" ? "#92292c" : design.mode === "Dark" ? "#ffabad" : Commons.Color.urgent
   readonly property color onAccent: Policy.luminance(accentInk) > 0.179 ? "#000000" : "#ffffff"
+  // Drawer chrome. Off = floating mode: no drawer box, cards sit on the wallpaper.
+  readonly property bool showDrawerBackground: design.showDrawerBackground !== false
+  readonly property string openAnimation: String(design.openAnimation || "Fan")
+  // Drawer motion follows the Open animation setting, not Style.duration: this
+  // desktop can run Hyprland with animations off (Style.duration -> 0) while the
+  // user still wants the drawer to fan. "None" makes every drawer motion instant.
+  function motion(ms) { return openAnimation === "None" ? 0 : ms }
+  readonly property color drawerBase: design.drawerBgColor ? design.drawerBgColor : surface
+  readonly property color drawerFill: showDrawerBackground
+    ? Qt.rgba(drawerBase.r, drawerBase.g, drawerBase.b, drawerBase.a * Math.max(0, Math.min(100, Number(design.drawerOpacity))) / 100)
+    : "transparent"
   readonly property color outline: design.border === "Custom" ? design.hex : design.border === "Accent" ? accentInk : Util.alpha(ink, design.border === "Subtle" ? 0.34 : 0.56)
 
   function markSeen() {

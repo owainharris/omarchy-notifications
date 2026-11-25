@@ -3,10 +3,13 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// macOS-style collapsible notification group.
+import "../lib/Policy.js" as Policy
+
+// macOS-style notification group as a physical deck of cards.
 // - 1 item: renders directly as a single NotificationCard.
-// - 2+ items collapsed: front card + 2 peeking depth layers behind it + "+N" pill.
-// - 2+ items expanded: group header (App, Mute, Show less, Clear group) + individual cards.
+// - 2+ items: front card with up to 2 peeking layers stepped +8 / +16 px below
+//   and inset 8 / 16 px. Clicking the deck asks the drawer to drill into it
+//   (Panel.qml shows only that group, cascading its cards in).
 Item {
   id: root
   readonly property color themeSurface: service ? service.surface : Commons.Color.popups.background
@@ -14,6 +17,7 @@ Item {
   readonly property color themeOnAccent: service ? service.onAccent : Commons.Color.background
   readonly property color themeDangerInk: service ? service.dangerInk : Commons.Color.urgent
   readonly property color themeAccentInk: service ? service.accentInk : Commons.Color.accent
+  readonly property color cardSurface: service ? service.cardSurface : themeSurface
 
   property var group: ({ items: [] })
   property var service: null
@@ -21,9 +25,8 @@ Item {
   property double now: Date.now()
   property double readMark: 0
   property bool showBody: true
-  property bool expanded: false
 
-  signal toggleExpanded()
+  signal focusRequested()
   signal clearGroupRequested(string groupKey)
   signal clearItemRequested(string key)
   signal snoozeRequested(var keys, int minutes)
@@ -37,11 +40,39 @@ Item {
   readonly property bool isStack: count > 1
   readonly property var topItem: count > 0 ? items[0] : ({})
   readonly property real cardRadius: Style.space(service ? service.design.radius : 10)
-  readonly property int peekDepth: count >= 3 ? Style.space(12) : (count === 2 ? Style.space(6) : 0)
+  readonly property int peekLayers: Math.min(2, Math.max(0, count - 1))
+  readonly property real peekStep: Style.space(8)
+  readonly property real peekInset: Style.space(8)
+  readonly property bool floating: !!service && service.showDrawerBackground === false
 
-  implicitHeight: root.isStack && !root.expanded
-    ? collapsedWrap.implicitHeight
-    : expandedCol.implicitHeight
+  // ---- dock-folder fan entrance (driven by the drawer, see Panel.qml)
+  function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
+  property real reveal: 1
+  opacity: reveal
+  transform: [
+    Scale {
+      origin.x: root.width / 2
+      origin.y: 0
+      xScale: 0.95 + 0.05 * root.reveal
+      yScale: 0.95 + 0.05 * root.reveal
+    },
+    Translate { y: -Style.space(12) * (1 - root.reveal) }
+  ]
+  function play(index, step) {
+    revealAnim.stop()
+    revealAnim.delay = Policy.fanDelay(index, step)
+    reveal = 0
+    revealAnim.start()
+  }
+  function settle() { revealAnim.stop(); reveal = 1 }
+  SequentialAnimation {
+    id: revealAnim
+    property int delay: 0
+    PauseAnimation { duration: root.motion(revealAnim.delay) }
+    NumberAnimation { target: root; property: "reveal"; to: 1; duration: root.motion(220); easing.type: Easing.OutCubic }
+  }
+
+  implicitHeight: root.isStack ? collapsedWrap.implicitHeight : singleCard.implicitHeight
   height: implicitHeight
 
   // --------------------------------------------------- Collapsed stack view
@@ -49,37 +80,27 @@ Item {
     id: collapsedWrap
     anchors.left: parent.left
     anchors.right: parent.right
-    visible: root.isStack && !root.expanded
-    implicitHeight: frontCard.implicitHeight + root.peekDepth
+    visible: root.isStack
+    implicitHeight: frontCard.implicitHeight + root.peekLayers * root.peekStep
 
-    // Second peeking card (backmost)
-    Rectangle {
-      visible: root.count >= 3
-      anchors.horizontalCenter: parent.horizontalCenter
-      y: Style.space(12)
-      width: Math.max(Style.space(60), parent.width * 0.92)
-      height: frontCard.implicitHeight
-      radius: root.cardRadius
-      color: Qt.tint(root.themeSurface, Util.alpha(root.themeInk, 0.035))
-      border.width: root.service ? root.service.design.thickness : 1
-      border.color: root.service ? root.service.outline : root.themeInk
-      opacity: 0.72
-      z: 1
-    }
-
-    // First peeking card (middle)
-    Rectangle {
-      visible: root.count >= 2
-      anchors.horizontalCenter: parent.horizontalCenter
-      y: Style.space(6)
-      width: Math.max(Style.space(60), parent.width * 0.96)
-      height: frontCard.implicitHeight
-      radius: root.cardRadius
-      color: Qt.tint(root.themeSurface, Util.alpha(root.themeInk, 0.048))
-      border.width: root.service ? root.service.design.thickness : 1
-      border.color: root.service ? root.service.outline : root.themeInk
-      opacity: 0.90
-      z: 2
+    // Peeking layers, back to front: distinct stepped tones and crisp 1px edges.
+    Repeater {
+      model: root.peekLayers
+      Rectangle {
+        required property int index
+        readonly property int depth: root.peekLayers - index
+        x: root.peekInset * depth
+        y: root.peekStep * depth
+        z: 3 - depth
+        width: Math.max(Style.space(60), collapsedWrap.width - 2 * root.peekInset * depth)
+        height: frontCard.implicitHeight
+        radius: root.cardRadius
+        color: Qt.tint(root.cardSurface, depth === 1
+          ? Util.alpha(root.themeInk, 0.10)
+          : Util.alpha(root.themeInk, 0.055))
+        border.width: 1
+        border.color: Util.alpha(root.themeInk, depth === 1 ? 0.28 : 0.18)
+      }
     }
 
     NotificationCard {
@@ -99,171 +120,33 @@ Item {
       stackHasPendingAsk: !!group.hasPendingAsk
       unread: !root.topItem.quiet && Number(root.topItem.ts || 0) > root.readMark
 
-      onCardClicked: root.count === 1 && root.topItem.execArgv ? root.openItemRequested(root.topItem) : root.toggleExpanded()
+      onCardClicked: root.focusRequested()
       onClearRequested: root.clearGroupRequested(String(group.groupKey || ""))
       onSnoozeRequested: function(minutes) { root.snoozeRequested(root.items.map(function(e) { return String(e.key || "") }), minutes) }
       onMuteAppRequested: root.muteAppRequested(String(group.appKey || ""), String(group.appName || ""))
       onActionTriggered: function(actionId) { root.actionTriggered(String(root.topItem.key || ""), actionId) }
       onReplySubmitted: function(text) { root.replySubmitted(String(root.topItem.key || ""), text) }
     }
-
-    // Bottom-right stack count badge pill (never collides with timestamp or hover buttons)
-    Rectangle {
-      visible: root.isStack
-      anchors.bottom: frontCard.bottom
-      anchors.right: frontCard.right
-      anchors.bottomMargin: Style.space(9)
-      anchors.rightMargin: Style.space(10)
-      height: Style.space(18)
-      width: countPillTxt.implicitWidth + Style.space(10)
-      radius: height / 2
-      z: 5
-      color: group.hasPendingAsk ? root.themeAccentInk : Util.alpha(root.themeInk, 0.14)
-
-      Text {
-        id: countPillTxt
-        anchors.centerIn: parent
-        textFormat: Text.PlainText
-        text: "+" + Commons.I18n.formatNumber(root.count - 1)
-        color: group.hasPendingAsk ? root.themeOnAccent : root.themeInk
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        font.bold: true
-      }
-
-      MouseArea {
-        anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
-        onClicked: function(mouse) {
-          mouse.accepted = true
-          root.toggleExpanded()
-        }
-      }
-    }
   }
 
-  // ------------------------------------------- Expanded stack or single card
-  Column {
-    id: expandedCol
+  // ------------------------------------------- Single card
+  NotificationCard {
+    id: singleCard
     anchors.left: parent.left
     anchors.right: parent.right
-    visible: !root.isStack || root.expanded
-    spacing: Style.space(root.service ? root.service.design.gap : 6)
+    visible: !root.isStack
+    entry: root.topItem
+    service: root.service
+    strings: root.strings
+    now: root.now
+    showBody: root.showBody
+    unread: !root.topItem.quiet && Number(root.topItem.ts || 0) > root.readMark
 
-    // Group header bar (only when expanded stack with 2+ items)
-    Row {
-      visible: root.isStack && root.expanded
-      width: parent.width
-      spacing: Style.space(6)
-
-      Text {
-        anchors.verticalCenter: parent.verticalCenter
-        width: Math.max(Style.space(60), parent.width - groupTools.width - Style.space(8))
-        textFormat: Text.PlainText
-        text: String(group.appName || "App") + " · " + Commons.I18n.formatNumber(root.count)
-        color: root.themeInk
-        font.family: Style.font.family
-        font.pixelSize: Style.font.bodySmall
-        font.weight: Font.DemiBold
-        elide: Text.ElideRight
-      }
-
-      Row {
-        id: groupTools
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(4)
-
-        // Mute app chip
-        Rectangle {
-          height: Style.space(22)
-          width: muteChipTxt.implicitWidth + Style.space(12)
-          radius: Style.space(6)
-          color: muteChipHover.hovered ? Util.alpha(root.themeInk, 0.14) : Util.alpha(root.themeInk, 0.06)
-          HoverHandler { id: muteChipHover }
-          Text {
-            id: muteChipTxt
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.strings ? root.strings.t("action.muteApp") : "Mute app"
-            color: Util.alpha(root.themeInk, 0.8)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-          }
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.muteAppRequested(String(group.appKey || ""), String(group.appName || ""))
-          }
-        }
-
-        // Show less (collapse)
-        Rectangle {
-          height: Style.space(22)
-          width: lessTxt.implicitWidth + Style.space(12)
-          radius: Style.space(6)
-          color: lessHover.hovered ? Util.alpha(root.themeInk, 0.14) : Util.alpha(root.themeInk, 0.06)
-          HoverHandler { id: lessHover }
-          Text {
-            id: lessTxt
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.strings ? root.strings.t("action.collapse") : "Show less"
-            color: Util.alpha(root.themeInk, 0.8)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-          }
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.toggleExpanded()
-          }
-        }
-
-        // Clear group
-        Rectangle {
-          height: Style.space(22)
-          width: clearGrpTxt.implicitWidth + Style.space(12)
-          radius: Style.space(6)
-          color: clearGrpHover.hovered ? Util.alpha(root.themeDangerInk, 0.22) : Util.alpha(root.themeInk, 0.06)
-          HoverHandler { id: clearGrpHover }
-          Text {
-            id: clearGrpTxt
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.strings ? root.strings.t("action.clearGroup") : "Clear group"
-            color: clearGrpHover.hovered ? root.themeDangerInk : Util.alpha(root.themeInk, 0.8)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-          }
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.clearGroupRequested(String(group.groupKey || ""))
-          }
-        }
-      }
-    }
-
-    Repeater {
-      model: (!root.isStack || root.expanded) ? root.items : []
-      delegate: NotificationCard {
-        required property var modelData
-        width: expandedCol.width
-        entry: modelData
-        service: root.service
-        strings: root.strings
-        now: root.now
-        compact: false
-        showBody: root.showBody
-        unread: !modelData.quiet && Number(modelData.ts || 0) > root.readMark
-
-        onCardClicked: root.openItemRequested(modelData)
-        onClearRequested: root.clearItemRequested(String(modelData.key || ""))
-        onSnoozeRequested: function(minutes) { root.snoozeRequested([String(modelData.key || "")], minutes) }
-        onMuteAppRequested: root.muteAppRequested(String(group.appKey || ""), String(group.appName || ""))
-        onActionTriggered: function(actionId) { root.actionTriggered(String(modelData.key || ""), actionId) }
-        onReplySubmitted: function(text) { root.replySubmitted(String(modelData.key || ""), text) }
-      }
-    }
+    onCardClicked: root.openItemRequested(root.topItem)
+    onClearRequested: root.clearItemRequested(String(root.topItem.key || ""))
+    onSnoozeRequested: function(minutes) { root.snoozeRequested([String(root.topItem.key || "")], minutes) }
+    onMuteAppRequested: root.muteAppRequested(String(group.appKey || ""), String(group.appName || ""))
+    onActionTriggered: function(actionId) { root.actionTriggered(String(root.topItem.key || ""), actionId) }
+    onReplySubmitted: function(text) { root.replySubmitted(String(root.topItem.key || ""), text) }
   }
 }

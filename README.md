@@ -18,6 +18,9 @@ A macOS and Herald inspired notification daemon and Notification Center plugin f
 - **Close, hide, or snooze:** Close removes a notification everywhere, Hide popup takes a banner off screen but keeps it in the center, and Snooze hides it from both for the default time (Settings → General) or a custom number of minutes, then brings it back as new.
 - **Sticky banners:** "Keep until closed or acted on" keeps banners up until you close, click, act on, or reply to them; otherwise they hide after the banner duration (2–60 s).
 - **Live Design System:** Follow Omarchy, Dark, Light, or Custom theme with Hex/RGB inputs, `/usr/bin/hyprpicker` screen eyedropper, and live padding/border/radius/gap controls.
+- **Drawer modes and motion:** Design → Drawer sets the drawer background on/off (off = floating cards over the wallpaper with a pill header), its opacity (0–100%) and color (theme or `#RRGGBB`), and the open animation: `Fan` (dock-folder cascade, 40 ms stagger), `Slide`, `Scale` or `None`. Drawer motion follows this setting rather than `Style.duration`, so it still runs when Hyprland animations are off; `None` is instant. Settings always keep the solid background.
+- **Group drill-in:** stacks read as a deck (+8/+16 px layers) with a count chip; clicking one shows only that group (Back, Mute, Clear group) and unfurls its cards. Escape or Back returns. Scriptable with `omarchy-shell kudos.notifications.drawer focusGroup <app>` / `back`.
+- **Enter to send:** Return/Enter submits inline replies, the Send-to-Agent instruction, and custom snooze minutes.
 
 ## Testing
 
