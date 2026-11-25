@@ -185,11 +185,19 @@ Panel {
     property: "contentReveal"
     from: 0
     to: 1
-    duration: root.motion(root.openAnim === "Scale" ? 180 : 200)
-    easing.type: Easing.OutCubic
+    duration: root.motion(root.openAnim === "Scale" ? 260 : 260)
+    easing.type: root.openAnim === "Scale" ? Easing.OutBack : Easing.OutQuart
+    easing.overshoot: root.openAnim === "Scale" ? 0.8 : 0
   }
 
   function motion(ms) { return root.openAnim === "None" ? 0 : ms }
+
+  function animStep() {
+    if (root.openAnim === "Fan") return 50
+    if (root.openAnim === "Slide") return 25
+    if (root.openAnim === "Scale") return 20
+    return 0
+  }
 
   function cascade(rep, step) {
     if (!rep) return
@@ -206,21 +214,29 @@ Panel {
 
   function focusGroup(gk) {
     if (!gk) return
+    var step = animStep()
     root.cascadeAt = root.openAnim !== "None" ? Date.now() : 0
-    root.cascadeStep = 50
+    root.cascadeStep = step
     focusedGroupKey = gk
     focusFlick.contentY = 0
     if (root.openAnim !== "None") { focusBar.reveal = 0; focusBarAnim.restart() } else focusBar.reveal = 1
-    Qt.callLater(function() { cascade(focusRepeater, 50) })
+    Qt.callLater(function() { cascade(focusRepeater, step) })
   }
 
   function unfocusGroup() {
     if (!focusedGroupKey) return
+    var step = animStep()
     focusedGroupKey = ""
-    Qt.callLater(function() { cascade(groupRepeater, 45) })
+    Qt.callLater(function() { cascade(groupRepeater, step) })
   }
 
   function playOpen() {
+    if (root.openAnim === "None") {
+      contentAnim.stop()
+      contentReveal = 1
+      cascade(focusedGroupKey ? focusRepeater : groupRepeater, 0)
+      return
+    }
     if (root.openAnim === "Slide" || root.openAnim === "Scale") {
       contentReveal = 0
       Qt.callLater(function() { contentAnim.restart() })
@@ -228,16 +244,13 @@ Panel {
       contentAnim.stop()
       contentReveal = 1
     }
-    if (root.openAnim === "Fan") {
-      var rep = focusedGroupKey ? focusRepeater : groupRepeater
-      for (var i = 0; i < rep.count; i++) {
-        var it = rep.itemAt(i)
-        if (it) it.reveal = 0
-      }
-      Qt.callLater(function() { cascade(rep, 50) })
-    } else {
-      cascade(null, 50)
+    var rep = focusedGroupKey ? focusRepeater : groupRepeater
+    var step = animStep()
+    for (var i = 0; i < rep.count; i++) {
+      var it = rep.itemAt(i)
+      if (it) it.reveal = 0
     }
+    Qt.callLater(function() { cascade(rep, step) })
   }
 
   function toggleSearch() {
@@ -548,16 +561,16 @@ Panel {
       spacing: Style.space(10)
       focus: true
 
-      // Slide / Scale open motion (Fan staggers the cards instead).
+      // Slide (from right edge) / Scale (spring pop from top-right) open motion
       opacity: root.contentReveal
       transform: [
         Scale {
           origin.x: panelCol.width
           origin.y: 0
-          xScale: root.openAnim === "Scale" ? 0.96 + 0.04 * root.contentReveal : 1
-          yScale: root.openAnim === "Scale" ? 0.96 + 0.04 * root.contentReveal : 1
+          xScale: root.openAnim === "Scale" ? 0.84 + 0.16 * root.contentReveal : 1
+          yScale: root.openAnim === "Scale" ? 0.84 + 0.16 * root.contentReveal : 1
         },
-        Translate { y: root.openAnim === "Slide" ? -Style.space(16) * (1 - root.contentReveal) : 0 }
+        Translate { x: root.openAnim === "Slide" ? Style.space(110) * (1 - root.contentReveal) : 0 }
       ]
 
       Keys.onPressed: function(event) {
@@ -1028,29 +1041,39 @@ Panel {
                 showBody: root.showBody
                 unread: !modelData.quiet && Number(modelData.ts || 0) > root.readMark
 
-                // macOS Dock-Folder stack unfurl: cards fan downward from the top card.
+                // Distinct motion per Open animation setting:
+                // Fan = dock-folder drop + tilt, Slide = right-edge glide, Scale = spring pop, None = instant.
                 property real reveal: root.openAnim !== "None" ? 0 : 1
                 opacity: Math.min(1, reveal * 1.35)
                 transform: [
                   Scale {
-                    origin.x: focusCard.width / 2
+                    origin.x: root.openAnim === "Scale" ? focusCard.width : focusCard.width / 2
                     origin.y: 0
-                    xScale: 0.90 + 0.10 * focusCard.reveal
-                    yScale: 0.90 + 0.10 * focusCard.reveal
+                    xScale: root.openAnim === "Scale" ? (0.82 + 0.18 * focusCard.reveal)
+                          : (root.openAnim === "Fan" ? (0.90 + 0.10 * focusCard.reveal) : 1)
+                    yScale: root.openAnim === "Scale" ? (0.82 + 0.18 * focusCard.reveal)
+                          : (root.openAnim === "Fan" ? (0.90 + 0.10 * focusCard.reveal) : 1)
                   },
                   Rotation {
                     origin.x: focusCard.width / 2
                     origin.y: 0
-                    angle: (focusCard.index === 0 ? 0 : (focusCard.index % 2 === 1 ? -1.8 : 1.8)) * (1 - focusCard.reveal)
+                    angle: root.openAnim === "Fan"
+                      ? ((focusCard.index === 0 ? 0 : (focusCard.index % 2 === 1 ? -1.8 : 1.8)) * (1 - focusCard.reveal))
+                      : 0
                   },
                   Translate {
-                    y: -(Style.space(26) + Math.min(focusCard.index, 5) * Style.space(54)) * (1 - focusCard.reveal)
+                    x: root.openAnim === "Slide" ? Style.space(110) * (1 - focusCard.reveal) : 0
+                    y: root.openAnim === "Fan"
+                      ? -(Style.space(26) + Math.min(focusCard.index, 5) * Style.space(54)) * (1 - focusCard.reveal)
+                      : 0
                   }
                 ]
                 function play(i, step) {
                   cardAnim.stop()
                   cardPause.duration = root.motion(Policy.fanDelay(i, step))
-                  cardRevealAnim.duration = root.motion(340)
+                  cardRevealAnim.duration = root.motion(root.openAnim === "Fan" ? 340 : 250)
+                  cardRevealAnim.easing.type = root.openAnim === "Slide" ? Easing.OutQuart : Easing.OutBack
+                  cardRevealAnim.easing.overshoot = root.openAnim === "Scale" ? 0.8 : (root.openAnim === "Fan" ? 0.55 : 0)
                   reveal = 0
                   cardAnim.start()
                 }

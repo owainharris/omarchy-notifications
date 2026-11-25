@@ -45,32 +45,42 @@ Item {
   readonly property real peekInset: Style.space(8)
   readonly property bool floating: !!service && service.showDrawerBackground === false
 
-  // ---- macOS dock-folder fan entrance (driven by the drawer, see Panel.qml)
+  // ---- distinct card entrance matching Open animation setting (Fan | Slide | Scale | None)
+  readonly property string animMode: service ? service.openAnimation : "Fan"
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
   property int cardIndex: 0
   property real reveal: 1
   opacity: Math.min(1, reveal * 1.35)
   transform: [
     Scale {
-      origin.x: root.width / 2
+      origin.x: root.animMode === "Scale" ? root.width : root.width / 2
       origin.y: 0
-      xScale: 0.90 + 0.10 * root.reveal
-      yScale: 0.90 + 0.10 * root.reveal
+      xScale: root.animMode === "Scale" ? (0.82 + 0.18 * root.reveal)
+            : (root.animMode === "Fan" ? (0.90 + 0.10 * root.reveal) : 1)
+      yScale: root.animMode === "Scale" ? (0.82 + 0.18 * root.reveal)
+            : (root.animMode === "Fan" ? (0.90 + 0.10 * root.reveal) : 1)
     },
     Rotation {
       origin.x: root.width / 2
       origin.y: 0
-      angle: (root.cardIndex === 0 ? 0 : (root.cardIndex % 2 === 1 ? -1.4 : 1.4)) * (1 - root.reveal)
+      angle: root.animMode === "Fan"
+        ? ((root.cardIndex === 0 ? 0 : (root.cardIndex % 2 === 1 ? -1.4 : 1.4)) * (1 - root.reveal))
+        : 0
     },
     Translate {
-      y: -(Style.space(22) + Math.min(root.cardIndex, 5) * Style.space(38)) * (1 - root.reveal)
+      x: root.animMode === "Slide" ? Style.space(110) * (1 - root.reveal) : 0
+      y: root.animMode === "Fan"
+        ? -(Style.space(22) + Math.min(root.cardIndex, 5) * Style.space(38)) * (1 - root.reveal)
+        : 0
     }
   ]
   function play(index, step) {
     cardIndex = index
     revealAnim.stop()
     revealPause.duration = root.motion(Policy.fanDelay(index, step))
-    revealNumAnim.duration = root.motion(320)
+    revealNumAnim.duration = root.motion(root.animMode === "Fan" ? 320 : 250)
+    revealNumAnim.easing.type = root.animMode === "Slide" ? Easing.OutQuart : Easing.OutBack
+    revealNumAnim.easing.overshoot = root.animMode === "Scale" ? 0.8 : (root.animMode === "Fan" ? 0.45 : 0)
     reveal = 0
     revealAnim.start()
   }
