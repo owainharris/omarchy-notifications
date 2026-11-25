@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""
+Cursor hook for kudos.notifications:
+When Cursor requests approval for a shell command or MCP tool while Cursor is
+NOT the active Hyprland window, shows an interactive Omarchy notification with
+Approve, Decline, and inline Reply (text push).
+
+Protocol (Cursor beforeShellExecution / beforeMCPExecution):
+  stdin:  JSON with command / tool_name / tool_input / cwd / hook_event_name
+  stdout: {"permission": "allow" | "deny" | "ask", "user_message"?: "..."}
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+NOTIFY_BIN = os.path.expanduser("~/.local/bin/omarchy-notify")
+
+
+def is_cursor_focused():
+    if os.environ.get("KUDOS_NOTIF_FORCE_PROMPT") == "1":
+        return False
+    try:
+        out = subprocess.check_output(
+            ["hyprctl", "activewindow", "-j"],
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+        win = json.loads(out.decode("utf-8", errors="replace"))
+        cls = str(win.get("class") or win.get("initialClass") or "").lower()
+        return "cursor" in cls
+    except Exception:
+        return False
+
+
+def summarize_payload(data):
+    event = str(data.get("hook_event_name") or "")
+    if "command" in data and data.get("command"):
+        cmd = str(data["command"]).strip()
+        cwd = str(data.get("cwd") or "")
+        body = cmd if not cwd else f"{cmd}\n({os.path.basename(cwd)})"
+        return "Approve terminal command", body[:300]
+    tool = str(data.get("tool_name") or data.get("server_name") or event or "tool action")
+    tool_input = data.get("tool_input") or data.get("arguments") or ""
+    if isinstance(tool_input, (dict, list)):
+        body = json.dumps(tool_input, ensure_ascii=False)
+    else:
+        body = str(tool_input)
+    return f"Approve {tool}", body[:300]
+
+
+def emit(obj):
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+    sys.exit(0)
+
+
+def main():
+    raw = sys.stdin.read().strip()
+    try:
+        data = json.loads(raw) if raw else {}
+    except Exception:
+        data = {}
+
+    # If the user is already looking at Cursor, defer cleanly to Cursor's own UI.
+    if is_cursor_focused():
+        emit({"permission": "ask"})
+
+    if not os.path.exists(NOTIFY_BIN):
+        emit({"permission": "ask"})
+
+    summary, body = summarize_payload(data)
+    try:
+        proc = subprocess.run(
+            [
+                NOTIFY_BIN,
+                "ask",
+                summary,
+                body,
+                "--app", "Cursor",
+                "--desktop-entry", "cursor",
+                "--icon", "co.anysphere.cursor",
+                "--group", "cursor-approvals",
+                "--urgency", "critical",
+                "--approve",
+                "--decline",
+                "--reply", "Reject with instruction...",
+                "--timeout", "120",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=125,
+        )
+        res = json.loads((proc.stdout or "{}").strip() or "{}")
+    except Exception:
+        emit({"permission": "ask"})
+
+    status = res.get("status")
+    if status == "action":
+        if res.get("action") == "approve":
+            emit({"permission": "allow"})
+        emit({"permission": "deny", "user_message": "Declined from Omarchy notification."})
+    elif status == "reply":
+        reply_text = str(res.get("text") or "").strip()
+        if reply_text:
+            emit({"permission": "deny", "user_message": reply_text})
+        emit({"permission": "deny", "user_message": "Declined from Omarchy notification."})
+    else:
+        # Timeout or dismissed: fail safe and defer back to Cursor's UI
+        emit({"permission": "ask"})
+
+
+if __name__ == "__main__":
+    main()

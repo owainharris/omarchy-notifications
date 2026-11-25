@@ -1,0 +1,995 @@
+import QtQuick 6.11
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import Quickshell.Hyprland
+import Quickshell.Services.Notifications
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+import "lib/Policy.js" as Policy
+import "file:///usr/share/omarchy/shell/plugins/notifications/Security.js" as Security
+import "lib/Store.js" as Store
+import "components"
+
+// Unified Notification Daemon & State Service for Omarchy.
+// Owns org.freedesktop.Notifications inside the existing omarchy-shell process
+// (zero extra resident processes), drives live interactive toast banners,
+// evaluates mute/Focus/schedule policies, and feeds the Notification Center.
+Item {
+  id: service
+  width: 0
+  height: 0
+  visible: false
+
+  property var shell: null
+  readonly property var rootService: service
+  property var manifest: null
+  property var pluginRegistry: null
+  property var barWidgetRegistry: null
+  property string omarchyPath: ""
+
+  // Settings mirrored from Panel.qml
+  property int keepDays: 14
+  property int maxItems: 400
+  property bool soundEnabled: true
+  property int bannerDurationMs: 7000
+  property bool showBody: true
+  property bool showMediaThumbnails: true
+  readonly property string thumbDir: (Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache") + "/kudos-notifications/thumbs"
+  property var thumbPending: ({})
+  function cacheThumb(key, img) {
+    if (thumbPending[key] || !showMediaThumbnails) return
+    thumbPending[key] = true
+    if (!img.grabToImage(function(result) {
+      delete thumbPending[key]
+      var i = entries.findIndex(e => e.key === key)
+      if (i < 0 || !showMediaThumbnails || entries[i].mediaThumb) return
+      var path = thumbDir + "/" + key + ".png"
+      if (result.saveToFile(path)) {
+        var next = entries.slice()
+        next[i] = Object.assign({}, next[i], {mediaThumb:path})
+        entries = next
+        saveHistory()
+      }
+    })) delete thumbPending[key]
+  }
+  function removeThumb(e) {
+    if (e.mediaThumb && Policy.fromHistoryRecord(e, thumbDir).mediaThumb)
+      Quickshell.execDetached(["rm", "-f", "--", e.mediaThumb])
+  }
+  onShowMediaThumbnailsChanged: if (!showMediaThumbnails) {
+    entries = entries.map(e => { removeThumb(e); return Object.assign({}, e, {mediaThumb:""}) })
+    saveHistory()
+  }
+
+  // Core state
+  property var entries: []          // newest-first lightweight display records
+  property var banners: []          // currently visible toast banner keys (max 3)
+  property var policy: Policy.defaultPolicy()
+  property double lastSeen: 0
+  property double nowTick: Date.now()
+  property int keySeed: 0
+  property var liveRefs: ({})       // key -> Quickshell Notification QObject (never inside ListModel!)
+  property var lastSoundByApp: ({}) // appKey -> timestamp ms
+  property bool bannerInputFocused: false
+  property bool centerOpen: false
+
+  readonly property string stateDir:
+    (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
+    + "/kudos-notifications"
+  readonly property string policyPath: stateDir + "/policy.json"
+  readonly property string historyPath: stateDir + "/history.jsonl"
+  readonly property string workspaceStatePath: stateDir + "/workspace-unread.json"
+  readonly property string omarchyQuietPath:
+    (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
+    + "/omarchy/notifications/quiet.json"
+
+  // Six-page shared desktop workspace tracking (matches ~/.config/hypr/workspaces.lua)
+  readonly property int currentPage: {
+    var mon = Hyprland.focusedMonitor
+    var ws = mon ? mon.activeWorkspace : null
+    return ws ? Policy.pageOfWorkspaceId(ws.id) : 0
+  }
+
+  function resolveAppPage(desktopEntry, appName) {
+    var de = Policy.normalizeAppKey(desktopEntry, "")
+    var an = Policy.normalizeAppKey("", appName)
+    var toplevels = Hyprland.toplevels ? Hyprland.toplevels.values : []
+    for (var i = 0; i < toplevels.length; i++) {
+      var tl = toplevels[i]
+      var ipc = tl && tl.lastIpcObject ? tl.lastIpcObject : ({})
+      var cls = String(ipc.class || ipc.initialClass || "").toLowerCase()
+      var title = String(ipc.title || "").toLowerCase()
+      var matched = (de && de !== "system" && (cls === de || cls.indexOf(de) >= 0 || de.indexOf(cls) >= 0 && cls.length > 2))
+                 || (an && an !== "system" && (cls === an || cls.indexOf(an) >= 0 || title.indexOf(an) >= 0))
+      if (!matched) continue
+      var wsId = ipc.workspace ? Number(ipc.workspace.id || 0) : 0
+      if (wsId > 0) return Policy.pageOfWorkspaceId(wsId)
+      var minPage = Policy.pageFromMinimizedTags(ipc.tags)
+      if (minPage > 0) return minPage
+    }
+    return 0
+  }
+
+  Timer {
+    id: saveWorkspaceDebounce
+    interval: 150
+    onTriggered: service.writeWorkspaceStateNow()
+  }
+
+  function writeWorkspaceStateNow() {
+    var summary = Policy.summarizeWorkspaceUnread(entries, lastSeen, policy)
+    ensureStateDirAndWrite(workspaceStatePath, JSON.stringify(summary) + "\n")
+  }
+
+  function syncWorkspaceState() { saveWorkspaceDebounce.restart() }
+
+  onEntriesChanged: syncWorkspaceState()
+  onLastSeenChanged: syncWorkspaceState()
+  onPolicyChanged: syncWorkspaceState()
+  onCurrentPageChanged: syncWorkspaceState()
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = event ? String(event.name) : ""
+      if (name === "workspacev2" || name === "focusedmon" || name === "openwindow" || name === "closewindow" || name === "movewindowv2") {
+        Hyprland.refreshToplevels()
+      }
+    }
+  }
+
+  function setCurrentPageOnly(enabled) {
+    var next = Policy.normalizePolicy(policy)
+    next.workspace.currentPageOnly = !!enabled
+    policy = next
+    savePolicy()
+    syncWorkspaceState()
+  }
+
+  function toggleMutedPage(page) {
+    var p = Number(page)
+    if (!Number.isInteger(p) || p < 1 || p > 6) return
+    var next = Policy.normalizePolicy(policy)
+    var idx = next.workspace.mutedPages.indexOf(p)
+    if (idx >= 0) next.workspace.mutedPages.splice(idx, 1)
+    else next.workspace.mutedPages.push(p)
+    next.workspace.mutedPages.sort(function(a, b) { return a - b })
+    policy = next
+    savePolicy()
+    syncWorkspaceState()
+  }
+
+  function setShowOnSwitcher(enabled) {
+    var next = Policy.normalizePolicy(policy)
+    next.workspace.showOnSwitcher = !!enabled
+    policy = next
+    savePolicy()
+    syncWorkspaceState()
+  }
+
+  readonly property var statusSummary: Policy.summarizeStatus(policy, nowTick)
+  readonly property bool doNotDisturb: !!(statusSummary && statusSummary.muted)
+
+  readonly property int unreadCount: {
+    var count = 0
+    for (var i = 0; i < entries.length; i++) {
+      if (Number(entries[i].ts || 0) > lastSeen) { if (!entries[i].quiet) count++ }
+      else break
+    }
+    return count
+  }
+
+  readonly property int pendingAskCount: {
+    var count = 0
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i]
+      if (!e.isMedia && e.live && (e.hasInlineReply || (Array.isArray(e.actions) && e.actions.length > 0))) count++
+    }
+    return count
+  }
+
+  readonly property var knownApps: {
+    var map = {}
+    var list = []
+    for (var i = 0; i < entries.length; i++) {
+      var ak = Policy.normalizeAppKey(entries[i].desktopEntry, entries[i].app)
+      if (!map[ak]) {
+        map[ak] = true
+        list.push({ appKey: ak, appName: Policy.displayAppName(entries[i].app, entries[i].desktopEntry) })
+      }
+    }
+    if (policy && policy.apps) {
+      var pKeys = Object.keys(policy.apps)
+      for (var j = 0; j < pKeys.length; j++) {
+        if (!map[pKeys[j]]) {
+          map[pKeys[j]] = true
+          list.push({ appKey: pKeys[j], appName: policy.apps[pKeys[j]].label || pKeys[j] })
+        }
+      }
+    }
+    return list
+  }
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  // Active monitor resolution for live toast banners
+  readonly property var displayNames: Quickshell.screens.map(function(s) { return s.name })
+  readonly property string focusedDisplayName: {
+    var name = Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""
+    return displayNames.indexOf(name) >= 0 ? name : (displayNames[0] || "")
+  }
+
+  // Only tick when banners are visible OR a timed mute/schedule is active!
+  Timer {
+    id: policyClock
+    interval: 30000
+    repeat: true
+    running: Policy.hasActiveTimers(service.policy, service.nowTick)
+    onTriggered: {
+      service.nowTick = Date.now()
+      service.cleanupExpiredMutes()
+    }
+  }
+
+  Timer {
+    id: bannerTick
+    interval: 1000
+    repeat: true
+    running: service.banners.length > 0 && !service.bannerInputFocused
+    onTriggered: {
+      var now = Date.now()
+      service.nowTick = now
+      var next = []
+      var changed = false
+      for (var i = 0; i < service.banners.length; i++) {
+        var b = service.banners[i]
+        if (b.expiresAt > 0 && now >= b.expiresAt) {
+          changed = true
+        } else {
+          next.push(b)
+        }
+      }
+      if (changed) service.banners = next
+    }
+  }
+
+  // ------------------------------------------------------------- Persistence
+  FileView {
+    id: policyFile
+    path: service.policyPath
+    printErrors: false
+    watchChanges: false
+    onLoaded: {
+      try {
+        service.policy = Policy.normalizePolicy(JSON.parse(text()))
+      } catch (e) {
+        service.policy = Policy.defaultPolicy()
+      }
+    }
+  }
+
+  FileView {
+    id: historyFile
+    path: service.historyPath
+    printErrors: false
+    watchChanges: false
+    onLoaded: {
+      var raw = String(text() || "")
+      if (!raw) return
+      var lines = raw.split("\n")
+      var loaded = []
+      var cutoff = Date.now() - Math.max(1, service.keepDays) * 86400000
+      for (var i = 0; i < lines.length; i++) {
+        var ln = lines[i].trim()
+        if (!ln) continue
+        try {
+          var item = JSON.parse(ln)
+          if (!item || !item.key) continue
+          if (Number(item.ts || 0) < cutoff) continue
+          item = Policy.fromHistoryRecord(item, thumbDir)
+          item.mediaLive = ""
+          item.actions = []
+          item.hasInlineReply = false
+          loaded.push(item)
+        } catch (e) {}
+      }
+      if (loaded.length > service.maxItems) {
+        loaded = loaded.slice(0, service.maxItems)
+      }
+      service.entries = loaded
+      service.pruneThumbs()
+    }
+  }
+
+  Timer {
+    id: saveHistoryDebounce
+    interval: 800
+    onTriggered: service.writeHistoryNow()
+  }
+
+  Timer {
+    id: savePolicyDebounce
+    interval: 250
+    onTriggered: service.writePolicyNow()
+  }
+
+  function ensureStateDirAndWrite(targetPath, payload) {
+    // Atomic write via python3 one-liner (never interpolates untrusted strings into shell!)
+    Quickshell.execDetached([
+      "python3", "-c",
+      "import os, sys, tempfile; p = sys.argv[1]; d = os.path.dirname(p); os.makedirs(d, mode=0o700, exist_ok=True); fd, tmp = tempfile.mkstemp(dir=d); os.chmod(tmp, 0o600); os.write(fd, sys.argv[2].encode('utf-8')); os.close(fd); os.replace(tmp, p)",
+      targetPath,
+      payload
+    ])
+  }
+
+  function writePolicyNow() {
+    ensureStateDirAndWrite(policyPath, JSON.stringify(policy, null, 2) + "\n")
+    // Keep Omarchy's DND indicator in sync
+    ensureStateDirAndWrite(omarchyQuietPath, JSON.stringify({ dnd: doNotDisturb }) + "\n")
+  }
+
+  function pruneThumbs() {
+    var count = 0
+    var changed = false
+    var next = entries.map(function(e) {
+      if (!e.mediaThumb || ++count <= 100) return e
+      removeThumb(e)
+      changed = true
+      return Object.assign({}, e, {mediaThumb:""})
+    })
+    if (changed) entries = next
+    var keep = showMediaThumbnails ? entries.map(e => e.key + ".png") : []
+    // A later grab may finish while the helper is starting.
+    Quickshell.execDetached(["python3", "-c",
+      "import pathlib,sys; d=pathlib.Path(sys.argv[1]); cutoff=int(sys.argv[2])*1000000; keep=set(sys.argv[3:]); [p.unlink(missing_ok=True) for p in d.glob('n-*-*.png') if p.name not in keep and p.stat().st_mtime_ns < cutoff]",
+      thumbDir, String(Date.now())].concat(keep))
+  }
+
+  function writeHistoryNow() {
+    pruneThumbs()
+    var lines = []
+    var limit = Math.min(entries.length, Math.max(50, maxItems))
+    for (var i = 0; i < limit; i++) {
+      var e = entries[i]
+      if (e.transient) continue
+      lines.push(JSON.stringify(Policy.toHistoryRecord(e, thumbDir)))
+    }
+    ensureStateDirAndWrite(historyPath, lines.join("\n") + (lines.length ? "\n" : ""))
+  }
+
+  function savePolicy() { savePolicyDebounce.restart() }
+  function saveHistory() { saveHistoryDebounce.restart() }
+
+  // ------------------------------------------------------------- Policy API
+  function cleanupExpiredMutes() {
+    var now = Date.now()
+    var changed = false
+    var next = Policy.normalizePolicy(policy)
+    if (next.globalMute.until > 0 && now >= next.globalMute.until) {
+      next.globalMute.banners = false
+      next.globalMute.sound = false
+      next.globalMute.until = 0
+      changed = true
+    }
+    var appKeys = Object.keys(next.apps)
+    for (var i = 0; i < appKeys.length; i++) {
+      var r = next.apps[appKeys[i]]
+      if (r.until > 0 && now >= r.until) {
+        r.muteBanners = false
+        r.muteSound = false
+        r.until = 0
+        changed = true
+      }
+    }
+    if (changed) {
+      policy = next
+      savePolicy()
+    }
+  }
+
+  function setDoNotDisturb(value) {
+    var on = !!value
+    setGlobalMute(on, on, on ? "forever" : "none")
+  }
+
+  function setGlobalMute(muteBanners, muteSound, durationPreset) {
+    var now = Date.now()
+    var next = Policy.normalizePolicy(policy)
+    next.globalMute.banners = !!muteBanners
+    next.globalMute.sound = !!muteSound
+    next.globalMute.until = (muteBanners || muteSound) ? Policy.durationToUntil(durationPreset || "forever", now) : 0
+    policy = next
+    nowTick = now
+    if (next.globalMute.banners) banners = []
+    savePolicy()
+  }
+
+  function toggleGlobalAllowApp(appKey) {
+    var ak = Policy.normalizeAppKey(appKey, appKey)
+    var next = Policy.normalizePolicy(policy)
+    var idx = next.globalMute.allowApps.indexOf(ak)
+    if (idx >= 0) next.globalMute.allowApps.splice(idx, 1)
+    else next.globalMute.allowApps.push(ak)
+    policy = next
+    savePolicy()
+  }
+
+  function setAppMute(appKey, appName, muteBanners, muteSound, durationPreset) {
+    var now = Date.now()
+    var ak = Policy.normalizeAppKey(appKey, appName)
+    var next = Policy.normalizePolicy(policy)
+    var cur = next.apps[ak] || { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
+    cur.label = appName || cur.label || ak
+    cur.muteBanners = !!muteBanners
+    cur.muteSound = !!muteSound
+    cur.until = (muteBanners || muteSound) ? Policy.durationToUntil(durationPreset || "1h", now) : 0
+    next.apps[ak] = cur
+    policy = next
+    nowTick = now
+    savePolicy()
+  }
+
+  function setAppCoalesce(appKey, appName, mode) {
+    var ak = Policy.normalizeAppKey(appKey, appName)
+    var next = Policy.normalizePolicy(policy)
+    var cur = next.apps[ak] || { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
+    cur.label = appName || cur.label || ak
+    cur.coalesce = mode === "latest" ? "latest" : "stack"
+    next.apps[ak] = cur
+    policy = next
+    savePolicy()
+  }
+
+  function toggleProfile(profileId) {
+    var next = Policy.normalizePolicy(policy)
+    for (var i = 0; i < next.profiles.length; i++) {
+      if (next.profiles[i].id === profileId) {
+        next.profiles[i].enabled = !next.profiles[i].enabled
+        break
+      }
+    }
+    policy = next
+    nowTick = Date.now()
+    savePolicy()
+  }
+
+  function commitProfile(id, replacement) {
+    policy = Policy.changeProfile(policy, id, replacement)
+    nowTick = Date.now()
+    savePolicy()
+  }
+  function upsertProfile(p) { commitProfile(p.id, p) }
+  function put(section, patch) {
+    var next = Policy.normalizePolicy(policy)
+    next[section] = Object.assign({}, next[section], patch)
+    policy = Policy.normalizePolicy(next)
+    savePolicy()
+  }
+  function resetDesign() { put("design", Policy.normalizeDesign({})) }
+  readonly property var design: policy.design
+  readonly property color surface: design.mode === "Custom" ? design.panel : design.mode === "Light" ? "#fafafa" : design.mode === "Dark" ? "#21242a" : Commons.Color.popups.background
+  readonly property color ink: design.mode === "Custom" ? design.primary : Policy.luminance(surface) > 0.179 ? "#000000" : "#ffffff"
+  readonly property color cardSurface: design.mode === "Custom" ? design.card : surface
+  readonly property color mutedInk: design.mode === "Custom" ? design.muted : Util.alpha(ink,0.82)
+  readonly property color accentInk: design.mode === "Custom" ? design.accent : design.mode === "Light" ? "#144a91" : design.mode === "Dark" ? "#9bc8ff" : Commons.Color.accent
+  readonly property color dangerInk: design.mode === "Custom" ? design.urgent : design.mode === "Light" ? "#92292c" : design.mode === "Dark" ? "#ffabad" : Commons.Color.urgent
+  readonly property color onAccent: Policy.luminance(accentInk) > 0.179 ? "#000000" : "#ffffff"
+  readonly property color outline: design.border === "Custom" ? design.hex : design.border === "Accent" ? accentInk : Util.alpha(ink, design.border === "Subtle" ? 0.34 : 0.56)
+
+  function markSeen() {
+    lastSeen = Date.now()
+  }
+
+  function copyText(value) {
+    if (!value) return
+    Quickshell.execDetached(["wl-copy", "--", String(value)])
+  }
+
+  function playSound(urgency, appKey) {
+    var now = Date.now()
+    var prev = Number(lastSoundByApp[appKey] || 0)
+    if (now - prev < 8000) return
+    lastSoundByApp[appKey] = now
+    var file = urgency === 2
+      ? "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
+      : "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+    Quickshell.execDetached(["pw-play", file])
+  }
+
+  // ------------------------------------------------------------- Notification Server
+  NotificationServer {
+    id: server
+    keepOnReload: false
+    imageSupported: true
+    actionsSupported: true
+    inlineReplySupported: true
+    bodyMarkupSupported: true
+    bodyHyperlinksSupported: true
+    persistenceSupported: true
+
+    onNotification: function(notification) {
+      service.handleIncoming(notification)
+    }
+  }
+
+  function extractActions(notification) {
+    var out = []
+    var raw = notification.actions || []
+    for (var i = 0; i < raw.length; i++) {
+      var a = raw[i]
+      if (!a) continue
+      var id = String(a.identifier || "")
+      if (!id || id === "default" || id === "inline-reply") continue
+      out.push({ id: id, label: Policy.clampString(Policy.stripMarkup(a.text || id), 48) })
+    }
+    return out
+  }
+
+  function handleIncoming(notification) {
+    if (!notification) return
+    notification.tracked = true
+
+    var now = Date.now()
+    service.nowTick = now
+
+    var hints = notification.hints || ({})
+    var appName = Policy.displayAppName(notification.appName, notification.desktopEntry)
+    var desktopEntry = String(notification.desktopEntry || "")
+    var appKey = Policy.normalizeAppKey(desktopEntry, appName)
+    var summary = Policy.clampString(Policy.stripMarkup(notification.summary || ""), 180)
+    var body = Policy.clampString(Policy.stripMarkup(notification.body || ""), 800)
+    var groupHint = hints["omarchy-group"] ? String(hints["omarchy-group"]) : ""
+    var coalesceHint = hints["omarchy-coalesce"] ? String(hints["omarchy-coalesce"]) : ""
+    var suppressSound = !!hints["suppress-sound"]
+    var urgency = notification.urgency === NotificationUrgency.Critical ? 2
+                : (notification.urgency === NotificationUrgency.Low ? 0 : 1)
+    var actions = extractActions(notification)
+    var commands = Security.parseExecActions(hints["omarchy-actions"]) || []
+    commands.forEach((command, index) => actions.push({id:"omarchy-command-" + index, label:command.label}))
+    var hasReply = !!notification.hasInlineReply
+    var replyPlaceholder = String(notification.inlineReplyPlaceholder || "")
+    var codes = Policy.extractCodes(summary, body)
+    var isTransient = !!notification.transient && !hasReply && actions.length === 0
+
+    var explicitPage = hints["omarchy-page"] !== undefined ? Number(hints["omarchy-page"]) : 0
+    var sourcePage = (explicitPage >= 1 && explicitPage <= 6) ? explicitPage : resolveAppPage(desktopEntry, appName)
+
+    var key = "n-" + (++keySeed) + "-" + now
+    var entry = {
+      key: key,
+      dbusId: Number(notification.id || 0),
+      replacesId: Number(notification.id || 0),
+      app: appName,
+      desktopEntry: desktopEntry,
+      groupHint: groupHint,
+      coalesceHint: coalesceHint,
+      sourcePage: sourcePage,
+      summary: summary,
+      body: body,
+      icon: String(notification.appIcon || ""),
+      mediaThumb: "",
+      urgency: urgency,
+      ts: now,
+      execArgv: Security.parseExecArgv(hints["omarchy-exec-argv"]),
+      actions: actions,
+      hasInlineReply: hasReply,
+      inlineReplyPlaceholder: replyPlaceholder,
+      codes: codes,
+      transient: isTransient,
+      resident: !!notification.resident,
+      live: true,
+      revision: 1,
+      updateCount: 0,
+      suppressSound: suppressSound
+    }
+
+    var img = Policy.classifyImage(String(notification.image || ""))
+    entry.sourceHost = Policy.sourceHost(String(notification.body || ""))
+    entry.category = String(hints.category || "")
+    entry.mediaHint = !!hints["omarchy-media"]
+    entry.isMedia = Policy.classifyMedia(entry)
+    entry.quiet = entry.isMedia
+    entry.playerKey = entry.isMedia ? (entry.sourceHost || appKey) + "::now-playing" : ""
+    if (entry.isMedia) {
+      entry.groupHint = "now-playing"
+      if (entry.sourceHost && entry.body.startsWith(entry.sourceHost)) entry.body = entry.body.slice(entry.sourceHost.length).trim()
+    }
+    if (!entry.icon && img.kind === "icon") entry.icon = img.value
+    entry.mediaLive = !codes.length && img.kind === "live" ? img.value : ""
+    entry.mediaFile = codes.length ? "" : Policy.localImagePath(hints["image-path"] || hints.image_path) || (img.kind === "file" ? img.value : "")
+    entry.mediaKind = entry.mediaLive || entry.mediaFile ? (entry.isMedia ? "art" : "image") : ""
+    // Track sender closure so actions immediately disable when sender withdraws
+    notification.closed.connect(function() {
+      service.markClosed(key)
+    })
+
+    // Check in-place coalescing or replacement
+    var replacedIndex = -1
+    var nextEntries = entries.slice()
+    for (var i = 0; i < nextEntries.length; i++) {
+      if (Policy.shouldCoalesce(entry, nextEntries[i], policy, now)) {
+        replacedIndex = i
+        break
+      }
+    }
+
+    var isCoalescedUpdate = replacedIndex >= 0
+    if (isCoalescedUpdate) {
+      var prev = nextEntries[replacedIndex]
+      removeThumb(prev)
+      var oldKey = prev.key
+      if (liveRefs[oldKey] && liveRefs[oldKey] !== notification) {
+        try { liveRefs[oldKey].dismiss() } catch (e) {}
+        delete liveRefs[oldKey]
+      }
+      entry.revision = Number(prev.revision || 1) + 1
+      entry.updateCount = Number(prev.updateCount || 0) + 1
+      nextEntries.splice(replacedIndex, 1)
+      dismissBanner(oldKey)
+    }
+
+    liveRefs[key] = notification
+    nextEntries.unshift(entry)
+    if (nextEntries.length > maxItems) {
+      nextEntries.slice(maxItems).forEach(removeThumb)
+      nextEntries = nextEntries.slice(0, maxItems)
+    }
+    entries = nextEntries
+    if (!isTransient) saveHistory()
+
+    // Evaluate delivery policy
+    var decision = Policy.evaluateDelivery(entry, policy, now, soundEnabled, service.currentPage)
+    if (decision.showBanner) {
+      var isAsk = hasReply || actions.length > 0 || urgency === 2
+      var timeoutMs = entry.isMedia ? Math.min(4000,bannerDurationMs) : isAsk ? 0 : (notification.expireTimeout > 0 ? Math.min(30000, notification.expireTimeout) : bannerDurationMs)
+      showBanner(key, timeoutMs > 0 ? (now + timeoutMs) : 0)
+    }
+    if (!entry.quiet && decision.playSound && !isCoalescedUpdate) {
+      playSound(urgency, appKey)
+    }
+  }
+
+  function holdBanner(key) { banners = banners.map(b => b.key === key ? {key:key, expiresAt:0} : b) }
+
+  function showBanner(key, expiresAt) {
+    var next = banners.filter(function(b) { return b.key !== key })
+    next.unshift({ key: key, expiresAt: expiresAt })
+    if (next.length > 3) next = next.slice(0, 3)
+    banners = next
+  }
+
+  function dismissBanner(key) {
+    var next = banners.filter(function(b) { return b.key !== key })
+    if (next.length !== banners.length) banners = next
+  }
+
+  function entryByKey(key) {
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].key === key) return entries[i]
+    }
+    return null
+  }
+
+  function markClosed(key) {
+    delete liveRefs[key]
+    dismissBanner(key)
+    var changed = false
+    var next = entries.slice()
+    for (var i = 0; i < next.length; i++) {
+      if (next[i].key === key && next[i].live) {
+        var copy = Object.assign({}, next[i])
+        copy.live = false
+        copy.mediaLive = ""
+        copy.actions = []
+        copy.hasInlineReply = false
+        next[i] = copy
+        changed = true
+        break
+      }
+    }
+    if (changed) {
+      entries = next
+      saveHistory()
+    }
+  }
+
+  // ------------------------------------------------------------- Interactive Actions
+  function invokeAction(key, actionId) {
+    var ref = liveRefs[key]
+    if (!ref) return false
+    var commands = Security.parseExecActions((ref.hints || {})["omarchy-actions"]) || []
+    for (var j = 0; j < commands.length; j++) {
+      if (actionId === "omarchy-command-" + j) {
+        Quickshell.execDetached(commands[j].argv)
+        dismissBanner(key)
+        return true
+      }
+    }
+    var raw = ref.actions || []
+    for (var i = 0; i < raw.length; i++) {
+      if (String(raw[i].identifier || "") === String(actionId)) {
+        try {
+          raw[i].invoke()
+        } catch (e) {}
+        if (!ref.resident) {
+          dismissBanner(key)
+          markClosed(key)
+        }
+        return true
+      }
+    }
+    return false
+  }
+
+  function sendReply(key, text) {
+    var payload = String(text || "").trim().slice(0, 500)
+    if (!payload) return false
+    var ref = liveRefs[key]
+    if (!ref || !ref.hasInlineReply) return false
+    try {
+      ref.sendInlineReply(payload)
+    } catch (e) {
+      return false
+    }
+    if (!ref.resident) {
+      dismissBanner(key)
+      markClosed(key)
+    }
+    return true
+  }
+
+  function focusEntryApp(entry) {
+    if (!entry) return
+    var argv = Security.parseExecArgv(entry.execArgv)
+    if (argv) {
+      Quickshell.execDetached(argv)
+      dismissBanner(entry.key)
+      return
+    }
+    var ref = liveRefs[entry.key]
+    if (ref) {
+      var raw = ref.actions || []
+      for (var i = 0; i < raw.length; i++) {
+        if (String(raw[i].identifier || "") === "default") {
+          try { raw[i].invoke() } catch (e) {}
+          dismissBanner(entry.key)
+          return
+        }
+      }
+    }
+    var target = String(entry.desktopEntry || entry.app || "").trim().toLowerCase()
+    if (target) {
+      Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "class:(?i)" + target])
+    }
+  }
+
+  function clearOne(key) {
+    var ref = liveRefs[key]
+    if (ref) {
+      delete liveRefs[key]
+      try { ref.dismiss() } catch (e) {}
+    }
+    dismissBanner(key)
+    entries.filter(e => e.key === key).forEach(removeThumb)
+    entries = entries.filter(function(e) { return e.key !== key })
+    saveHistory()
+  }
+
+  function clearGroup(groupKey) {
+    var keep = []
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i]
+      if (Policy.groupKeyFor(e) === groupKey) {
+        var ref = liveRefs[e.key]
+        if (ref) {
+          delete liveRefs[e.key]
+          try { ref.dismiss() } catch (err) {}
+        }
+        dismissBanner(e.key)
+      } else {
+        keep.push(e)
+      }
+    }
+    entries.filter(e => keep.indexOf(e) < 0).forEach(removeThumb)
+    entries = keep
+    saveHistory()
+  }
+
+  function clearAll() {
+    var keys = Object.keys(liveRefs)
+    for (var i = 0; i < keys.length; i++) {
+      try { liveRefs[keys[i]].dismiss() } catch (e) {}
+    }
+    liveRefs = ({})
+    banners = []
+    entries.forEach(removeThumb)
+    entries = []
+    saveHistory()
+  }
+
+  // ------------------------------------------------------------- Live Toast Banner Overlay
+  Variants {
+    model: Quickshell.screens
+    delegate: PanelWindow {
+      id: toastWin
+      required property var modelData
+      screen: modelData
+
+      readonly property bool isTargetScreen: String(modelData.name) === service.focusedDisplayName
+      readonly property bool hasBanners: isTargetScreen && service.banners.length > 0 && !service.centerOpen
+
+      visible: hasBanners
+      color: "transparent"
+      WlrLayershell.namespace: "kudos-notifications-toast"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: service.bannerInputFocused ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+      exclusionMode: ExclusionMode.Ignore
+
+      anchors {
+        top: true
+        right: true
+      }
+      margins {
+        top: Style.bar.sizeHorizontal + Style.gapsOut + Style.space(6)
+        right: Style.gapsOut + Style.space(6)
+      }
+
+      implicitWidth: Style.space(380)
+      implicitHeight: toastCol.implicitHeight
+
+      Column {
+        id: toastCol
+        width: parent.width
+        spacing: Style.space(service.design.gap)
+
+        Repeater {
+          model: toastWin.hasBanners ? service.banners : []
+          delegate: Item {
+            id: bannerSlot
+            required property var modelData
+            readonly property var entryObj: service.entryByKey(modelData.key)
+            width: toastCol.width
+            implicitHeight: bannerCard.implicitHeight
+            visible: entryObj !== null
+
+            NotificationCard {
+              id: bannerCard
+              anchors.left: parent.left
+              anchors.right: parent.right
+              entry: bannerSlot.entryObj || ({})
+              service: rootService
+              strings: strings
+              now: rootService.nowTick
+              compact: true
+              showBody: rootService.showBody
+              isBanner: true
+
+              onCardClicked: rootService.focusEntryApp(bannerSlot.entryObj)
+              onClearRequested: rootService.dismissBanner(modelData.key)
+              onMuteAppRequested: {
+                if (bannerSlot.entryObj) {
+                  rootService.setAppMute(
+                    Policy.normalizeAppKey(bannerSlot.entryObj.desktopEntry, bannerSlot.entryObj.app),
+                    bannerSlot.entryObj.app,
+                    true, true, "1h"
+                  )
+                  rootService.dismissBanner(modelData.key)
+                }
+              }
+              onActionTriggered: function(actionId) { rootService.invokeAction(modelData.key, actionId) }
+              onReplySubmitted: function(text) { rootService.sendReply(modelData.key, text) }
+              onReplyFocusChanged: function(focused) { rootService.bannerInputFocused = focused }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- IPC Compatibility
+  ShellIpc {
+    target: "notifications"
+
+    function flushHistory(): string { service.writeHistoryNow(); return "ok" }
+    function setMediaThumbnails(on: string): string { service.showMediaThumbnails = on === "true"; return "ok" }
+    function ping(): string { return "ok" }
+    function isDnd(): string { return service.doNotDisturb ? "on" : "off" }
+    function toggleDnd(): string {
+      service.setDoNotDisturb(!service.doNotDisturb)
+      return isDnd()
+    }
+    function setDnd(value: string): string {
+      var v = String(value || "").toLowerCase()
+      service.setDoNotDisturb(v === "true" || v === "1" || v === "on" || v === "yes")
+      return isDnd()
+    }
+    function dismissOne(): string {
+      if (service.banners.length > 0) {
+        service.dismissBanner(service.banners[0].key)
+        return "ok"
+      }
+      return "none"
+    }
+    function dismissAll(): string {
+      service.banners = []
+      return "ok"
+    }
+    function clearAll(): string {
+      service.clearAll()
+      return "ok"
+    }
+    function muteApp(appKey: string, mode: string, duration: string): string {
+      var m = String(mode || "both").toLowerCase()
+      service.setAppMute(appKey, appKey, m === "banners" || m === "both", m === "sound" || m === "both", duration || "1h")
+      return "ok"
+    }
+    function muteGlobal(mode: string, duration: string): string {
+      var m = String(mode || "both").toLowerCase()
+      service.setGlobalMute(m === "banners" || m === "both", m === "sound" || m === "both", duration || "forever")
+      return "ok"
+    }
+    function toggleProfile(profileId: string): string {
+      service.toggleProfile(profileId)
+      return "ok"
+    }
+    function invokeLatestAction(actionId: string): string {
+      for (var i = 0; i < service.entries.length; i++) {
+        if (service.entries[i].live && service.invokeAction(service.entries[i].key, actionId)) {
+          return "ok"
+        }
+      }
+      return "none"
+    }
+    function replyLatest(text: string): string {
+      for (var i = 0; i < service.entries.length; i++) {
+        if (service.entries[i].live && service.entries[i].hasInlineReply && service.sendReply(service.entries[i].key, text)) {
+          return "ok"
+        }
+      }
+      return "none"
+    }
+    function setWorkspaceScope(scope: string): string {
+      var s = String(scope || "").toLowerCase()
+      service.setCurrentPageOnly(s === "current" || s === "page" || s === "true" || s === "1")
+      return service.policy.workspace.currentPageOnly ? "current" : "all"
+    }
+    function toggleMutePage(page: string): string {
+      service.toggleMutedPage(Number(page))
+      return JSON.stringify(service.policy.workspace.mutedPages)
+    }
+    function setSwitcherBadges(on: string): string {
+      var v = String(on || "").toLowerCase()
+      service.setShowOnSwitcher(v === "true" || v === "1" || v === "on" || v === "yes")
+      return service.policy.workspace.showOnSwitcher ? "on" : "off"
+    }
+    function workspaceState(): string {
+      return JSON.stringify(Policy.summarizeWorkspaceUnread(service.entries, service.lastSeen, service.policy))
+    }
+    function state(): string {
+      return JSON.stringify({
+        entries: service.entries.length,
+        banners: service.banners.length,
+        unread: service.unreadCount,
+        pendingAsks: service.pendingAskCount,
+        dnd: service.doNotDisturb,
+        status: service.statusSummary
+      })
+    }
+  }
+
+  Component.onCompleted: {
+    Quickshell.execDetached(["mkdir","-p","-m","700","--",thumbDir])
+    Store.set(service)
+  }
+
+  Component.onDestruction: {
+    Store.clear(service)
+  }
+}

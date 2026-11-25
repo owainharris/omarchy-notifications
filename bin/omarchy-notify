@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""
+omarchy-notify: zero-idle-RAM CLI & agent bridge for kudos.notifications.
+
+Speaks standard org.freedesktop.Notifications over the session D-Bus so both
+desktop apps and CLI/agent workflows use the exact same interactive pipeline
+(Approve/Decline buttons + inline Text Push / Reply).
+
+Examples:
+  omarchy-notify send "Build finished" "All 42 tests passed" --app Cargo
+  omarchy-notify ask "Approve 9 file edits?" --body "src/main.rs" \
+      --approve --decline --reply "Feedback..." --app Cursor --group review
+  omarchy-notify reply "What should the agent do next?" --app Agent --timeout 120
+"""
+
+import os
+import argparse
+import json
+import sys
+import gi
+
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gio, GLib
+
+BUS_NAME = "org.freedesktop.Notifications"
+OBJ_PATH = "/org/freedesktop/Notifications"
+IFACE = "org.freedesktop.Notifications"
+
+URGENCY_MAP = {"low": 0, "normal": 1, "critical": 2}
+
+
+def build_hints(args):
+    hints = {
+        "urgency": GLib.Variant("y", URGENCY_MAP.get(args.urgency, 1)),
+    }
+    if args.desktop_entry:
+        hints["desktop-entry"] = GLib.Variant("s", args.desktop_entry)
+    if args.group:
+        hints["omarchy-group"] = GLib.Variant("s", args.group)
+    if args.coalesce:
+        hints["omarchy-coalesce"] = GLib.Variant("s", args.coalesce)
+    if args.transient:
+        hints["transient"] = GLib.Variant("b", True)
+    if args.resident:
+        hints["resident"] = GLib.Variant("b", True)
+    if args.media:
+        hints["omarchy-media"] = GLib.Variant("b", True)
+    if args.category:
+        hints["category"] = GLib.Variant("s", args.category)
+    if args.image:
+        hints["image-path"] = GLib.Variant("s", args.image)
+    if args.no_sound:
+        hints["suppress-sound"] = GLib.Variant("b", True)
+    return hints
+
+
+def build_actions(args):
+    actions = []
+    if getattr(args, "approve", False):
+        actions.extend(["approve", "Approve"])
+    if getattr(args, "decline", False):
+        actions.extend(["decline", "Decline"])
+    for raw in getattr(args, "action", None) or []:
+        if ":" in raw:
+            aid, label = raw.split(":", 1)
+        else:
+            aid = raw.lower().replace(" ", "-")
+            label = raw
+        actions.extend([aid, label])
+    reply_placeholder = getattr(args, "reply", None)
+    if reply_placeholder is not None:
+        actions.extend(["inline-reply", reply_placeholder or "Write a reply..."])
+    return actions
+
+
+def emit(payload, code=0):
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    sys.exit(code)
+
+
+def run_notify(args, wait_for_response):
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    actions = build_actions(args)
+    hints = build_hints(args)
+    expire_ms = int(args.expire_ms) if args.expire_ms is not None else (0 if wait_for_response else -1)
+
+    if not wait_for_response:
+        res = bus.call_sync(
+            BUS_NAME,
+            OBJ_PATH,
+            IFACE,
+            "Notify",
+            GLib.Variant(
+                "(susssasa{sv}i)",
+                (
+                    args.app,
+                    int(args.replaces_id),
+                    args.icon or "",
+                    args.summary,
+                    args.body or "",
+                    actions,
+                    hints,
+                    expire_ms,
+                ),
+            ),
+            GLib.VariantType("(u)"),
+            Gio.DBusCallFlags.NONE,
+            5000,
+            None,
+        )
+        nid = res.unpack()[0]
+        emit({"status": "sent", "id": nid}, 0)
+
+    # Subscribe to signals BEFORE calling Notify so fast responses are never missed.
+    loop = GLib.MainLoop()
+    state = {"id": None, "done": False, "result": None, "code": 0}
+    early_events = []
+
+    def finish(payload, code):
+        if state["done"]:
+            return
+        state["done"] = True
+        state["result"] = payload
+        state["code"] = code
+        loop.quit()
+
+    def handle_signal(signal_name, params):
+        if state["done"]:
+            return
+        if state["id"] is None:
+            early_events.append((signal_name, params))
+            return
+        unpacked = params.unpack()
+        if not unpacked or unpacked[0] != state["id"]:
+            return
+        if signal_name == "ActionInvoked":
+            finish({"status": "action", "id": state["id"], "action": unpacked[1]}, 0)
+        elif signal_name == "NotificationReplied":
+            finish({"status": "reply", "id": state["id"], "text": unpacked[1]}, 0)
+        elif signal_name == "NotificationClosed":
+            reason = unpacked[1] if len(unpacked) > 1 else 0
+            # Reason 1 = expired, 2 = dismissed by user, 3 = closed by call, 4 = undefined/superseded
+            if reason == 1:
+                finish({"status": "timeout", "id": state["id"], "reason": reason}, 2)
+            elif reason == 4:
+                finish({"status": "superseded", "id": state["id"], "reason": reason}, 3)
+            else:
+                finish({"status": "dismissed", "id": state["id"], "reason": reason}, 3)
+
+    subs = []
+    for sig in ("ActionInvoked", "NotificationReplied", "NotificationClosed"):
+        sub_id = bus.signal_subscribe(
+            BUS_NAME,
+            IFACE,
+            sig,
+            OBJ_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            lambda _c, _s, _p, _i, signal_name, params, _u=None: handle_signal(signal_name, params),
+            None,
+        )
+        subs.append(sub_id)
+
+    try:
+        res = bus.call_sync(
+            BUS_NAME,
+            OBJ_PATH,
+            IFACE,
+            "Notify",
+            GLib.Variant(
+                "(susssasa{sv}i)",
+                (
+                    args.app,
+                    int(args.replaces_id),
+                    args.icon or "",
+                    args.summary,
+                    args.body or "",
+                    actions,
+                    hints,
+                    expire_ms,
+                ),
+            ),
+            GLib.VariantType("(u)"),
+            Gio.DBusCallFlags.NONE,
+            5000,
+            None,
+        )
+        state["id"] = res.unpack()[0]
+    except Exception as exc:
+        for sid in subs:
+            bus.signal_unsubscribe(sid)
+        emit({"status": "error", "error": str(exc)}, 1)
+
+    for sig, params in early_events:
+        handle_signal(sig, params)
+
+    timeout_source = None
+    if not state["done"] and args.timeout > 0:
+        def on_timeout():
+            try:
+                bus.call_sync(
+                    BUS_NAME,
+                    OBJ_PATH,
+                    IFACE,
+                    "CloseNotification",
+                    GLib.Variant("(u)", (state["id"],)),
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                )
+            except Exception:
+                pass
+            finish({"status": "timeout", "id": state["id"]}, 2)
+            return False
+
+        timeout_source = GLib.timeout_add_seconds(int(args.timeout), on_timeout)
+
+    if not state["done"]:
+        try:
+            loop.run()
+        except KeyboardInterrupt:
+            finish({"status": "interrupted", "id": state["id"]}, 130)
+
+    if timeout_source is not None:
+        GLib.source_remove(timeout_source)
+    for sid in subs:
+        bus.signal_unsubscribe(sid)
+
+    emit(state["result"], state["code"])
+
+
+def add_common_flags(p):
+    p.add_argument("summary", help="Notification title")
+    p.add_argument("body", nargs="?", default="", help="Notification body text")
+    p.add_argument("--body", dest="body_flag", default=None, help="Notification body text (flag form)")
+    p.add_argument("--app", default="CLI", help="Application name")
+    p.add_argument("--desktop-entry", default="", help="Desktop entry id for icon/grouping")
+    p.add_argument("--icon", default="", help="Icon name or absolute file path")
+    p.add_argument("--media", action="store_true")
+    p.add_argument("--category", default="")
+    p.add_argument("--image", default="", help="Preview image file path")
+    p.add_argument("--group", default="", help="Explicit stack group key")
+    p.add_argument("--coalesce", choices=["stack", "latest"], default="", help="Grouping mode hint")
+    p.add_argument("-u", "--urgency", choices=["low", "normal", "critical"], default="normal")
+    p.add_argument("-r", "--replaces-id", type=int, default=0, help="Replace existing notification ID")
+    p.add_argument("--expire-ms", type=int, default=None, help="Expire timeout in ms (0 = sticky)")
+    p.add_argument("--transient", action="store_true", help="Do not persist in history")
+    p.add_argument("--resident", action="store_true", help="Keep open after action")
+    p.add_argument("--no-sound", action="store_true", help="Suppress notification sound")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="omarchy-notify", description="Interactive Omarchy notification CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_send = sub.add_parser("send", help="Send a fire-and-forget notification")
+    add_common_flags(p_send)
+    p_send.add_argument("--action", action="append", help="Action button as id:Label")
+
+    p_ask = sub.add_parser("ask", help="Send an interactive prompt and wait for action or text reply")
+    add_common_flags(p_ask)
+    p_ask.add_argument("--approve", action="store_true", help="Add Approve button")
+    p_ask.add_argument("--decline", action="store_true", help="Add Decline button")
+    p_ask.add_argument("--action", action="append", help="Custom action as id:Label")
+    p_ask.add_argument("--reply", nargs="?", const="Write a reply...", default=None, help="Enable inline text push/reply")
+    p_ask.add_argument("--timeout", type=int, default=300, help="Seconds to wait before timing out (0 = no timeout)")
+
+    p_reply = sub.add_parser("reply", help="Prompt the user for an inline text push reply")
+    add_common_flags(p_reply)
+    p_reply.add_argument("--placeholder", default="Write a reply...", help="Input placeholder text")
+    p_reply.add_argument("--timeout", type=int, default=300, help="Seconds to wait before timing out")
+
+    args = parser.parse_args()
+    if getattr(args, "image", "") and not os.path.isabs(args.image):
+        parser.error("--image requires an absolute path")
+    if args.body_flag is not None:
+        args.body = args.body_flag
+    if args.cmd == "reply":
+        args.reply = args.placeholder
+        run_notify(args, wait_for_response=True)
+    elif args.cmd == "ask":
+        if not args.approve and not args.decline and not args.action and args.reply is None:
+            args.approve = True
+            args.decline = True
+        run_notify(args, wait_for_response=True)
+    else:
+        run_notify(args, wait_for_response=False)
+
+
+if __name__ == "__main__":
+    main()

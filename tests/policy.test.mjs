@@ -1,0 +1,223 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
+import vm from "node:vm"
+import { fileURLToPath } from "node:url"
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const policySrc = fs.readFileSync(path.join(__dirname, "../lib/Policy.js"), "utf8")
+
+function loadPolicy() {
+  const sandbox = { Date, Math, Array, Object, String, Number, RegExp, isFinite }
+  vm.createContext(sandbox)
+  vm.runInContext(policySrc, sandbox)
+  return sandbox
+}
+
+const Policy = loadPolicy()
+
+test("stripMarkup neutralizes HTML and tracker tags", () => {
+  assert.equal(
+    Policy.stripMarkup('<img src="https://evil.invalid/t.png"><b>Hello</b> &amp; welcome'),
+    "Hello & welcome"
+  )
+})
+
+test("extractCodes detects 2FA codes only with auth context", () => {
+  assert.deepEqual(Array.from(Policy.extractCodes("Login verification", "Your code is 482910")), ["482910"])
+  assert.deepEqual(Array.from(Policy.extractCodes("Build #12345", "Finished in 4200ms")), [])
+})
+
+test("global mute supports banners-only, sound-only, both, and timed expiry", () => {
+  const now = 1_700_000_000_000
+  const pol = Policy.defaultPolicy()
+  pol.globalMute = { banners: true, sound: false, until: now + 60_000, allowApps: [] }
+
+  const res1 = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack" }, pol, now, true)
+  assert.equal(res1.showBanner, false)
+  assert.equal(res1.playSound, true)
+
+  const resAfter = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack" }, pol, now + 61_000, true)
+  assert.equal(resAfter.showBanner, true)
+  assert.equal(resAfter.playSound, true)
+})
+
+test("Focus allowlist lets selected apps break through unless app itself is muted", () => {
+  const now = 1_700_000_000_000
+  const pol = Policy.defaultPolicy()
+  pol.globalMute = { banners: true, sound: true, until: 0, allowApps: ["slack", "cursor"] }
+  pol.apps["cursor"] = { label: "Cursor", muteBanners: false, muteSound: true, until: 0, coalesce: "stack" }
+
+  const slack = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack" }, pol, now, true)
+  assert.equal(slack.showBanner, true)
+  assert.equal(slack.playSound, true)
+
+  const discord = Policy.evaluateDelivery({ app: "Discord", desktopEntry: "discord" }, pol, now, true)
+  assert.equal(discord.showBanner, false)
+  assert.equal(discord.playSound, false)
+
+  // Allowlisted app still respects its own sound mute
+  const cursor = Policy.evaluateDelivery({ app: "Cursor", desktopEntry: "cursor" }, pol, now, true)
+  assert.equal(cursor.showBanner, true)
+  assert.equal(cursor.playSound, false)
+})
+
+test("scheduled overnight profile evaluates local time and priority", () => {
+  const pol = Policy.defaultPolicy()
+  pol.profiles[0].enabled = true // Night 22:00 -> 07:00 all days
+  // Wednesday 23:30 local time
+  const lateNight = new Date(2026, 10, 25, 23, 30, 0).getTime()
+  const morning = new Date(2026, 10, 26, 8, 15, 0).getTime()
+
+  const r1 = Policy.evaluateDelivery({ app: "Mail", desktopEntry: "mail" }, pol, lateNight, true)
+  assert.equal(r1.showBanner, false)
+  assert.equal(r1.playSound, false)
+  assert.equal(r1.profileName, "Night")
+
+  const r2 = Policy.evaluateDelivery({ app: "Mail", desktopEntry: "mail" }, pol, morning, true)
+  assert.equal(r2.showBanner, true)
+  assert.equal(r2.playSound, true)
+})
+
+test("Cursor 9 independent approvals stack by default and coalesce only when opted in", () => {
+  const now = 1_700_000_000_000
+  const pol = Policy.defaultPolicy()
+  const existing = {
+    key: "k1", dbusId: 10, app: "Cursor", desktopEntry: "cursor",
+    summary: "Approve 2 file edits", body: "a.ts", ts: now - 5000,
+    actions: [{ id: "approve", label: "Approve" }]
+  }
+  const incoming = {
+    key: "k2", dbusId: 11, replacesId: 0, app: "Cursor", desktopEntry: "cursor",
+    summary: "Approve 3 file edits", body: "b.ts", ts: now,
+    actions: [{ id: "approve", label: "Approve" }]
+  }
+
+  // Default: do NOT swallow independent requests
+  assert.equal(Policy.shouldCoalesce(incoming, existing, pol, now), false)
+
+  // Opted-in coalesce=latest: collapses matching signature
+  pol.apps["cursor"] = { label: "Cursor", muteBanners: false, muteSound: false, until: 0, coalesce: "latest" }
+  assert.equal(Policy.shouldCoalesce(incoming, existing, pol, now), true)
+
+  // Grouping puts both into one stack with count 2
+  const groups = Policy.buildGroups([incoming, existing], 0)
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0].items.length, 2)
+  assert.equal(groups[0].appName, "Cursor")
+})
+
+test("add, update and remove a schedule", () => {
+  const base = Policy.defaultPolicy()
+  const profile = {...base.profiles[0],id:"new",priority:0}
+  const added = Policy.changeProfile(base,"new",profile)
+  assert.equal(added.profiles.length,base.profiles.length+1)
+  assert.equal(added.profiles.at(-1).priority,0)
+  const updated = Policy.changeProfile(added,"new",{...profile,name:"Changed"})
+  assert.equal(updated.profiles.at(-1).name,"Changed")
+  assert.equal(Policy.changeProfile(updated,"new",null).profiles.length,base.profiles.length)
+})
+
+test("design normalization bounds geometry and restores invalid colors", () => {
+  const d = Policy.normalizeDesign({thickness:8,radius:-1,gap:2.8,mode:"auto",hex:"red"})
+  assert.equal(d.thickness,4)
+  assert.equal(d.radius,0)
+  assert.equal(d.gap,3)
+  assert.equal(d.mode,"Follow Omarchy")
+  assert.equal(d.hex,"#758399")
+})
+
+test("validate custom roles and round-trip RGB", () => {
+  const d = Policy.normalizeDesign({mode:"Custom",panel:"red",primary:"#AbC012"})
+  assert.equal(d.mode,"Custom")
+  assert.equal(d.panel,"#181c23")
+  assert.equal(d.primary,"#abc012")
+  assert.equal(Policy.rgbHex(Policy.hexRgb("#01A0ff")),"#01a0ff")
+  assert.equal(Policy.rgbHex([256,0,0]),null)
+  assert.equal(Policy.hexRgb("#abc"),null)
+})
+
+test("image paths, history migration and Now Playing", () => {
+  for (const raw of ["/proc/self/environ","/sys/a","/dev/a","/run/dbus/x","/a/../x","file://host/a","file:///a?x","https://x","data:image/png","/a\n/x"]) assert.equal(Policy.localImagePath(raw),"")
+  assert.equal(Policy.localImageUrl("/a b/#?.png"),"file:///a%20b/%23%3F.png")
+  assert.equal(Policy.classifyImage("image://icon/spotify").kind,"icon")
+  assert.equal(Policy.classifyImage("image://icon//tmp/a.png").value,"/tmp/a.png")
+  assert.equal(Policy.classifyImage("image://qsimage/3/1").kind,"live")
+  assert.equal(Policy.localImagePath("file:///a%20b.png"),"/a b.png")
+  assert.equal(Policy.isOpenableImage("/tmp/a.desktop"),false)
+  assert.equal(Policy.isOpenableImage("/tmp/a.JPG"),true)
+  assert.equal(Policy.fromHistoryRecord({image:"image://qsimage/9/9"}).mediaKind,"")
+  assert.equal(Policy.fromHistoryRecord({image:"/tmp/a.png"}).mediaFile,"/tmp/a.png")
+  assert.equal(Policy.classifyMedia({sourceHost:"www.youtube.com"}),false)
+  assert.equal(Policy.classifyMedia({mediaHint:true}),true)
+})
+
+test("6-page shared desktop workspace mapping, muting, scoping, and switcher unread summary", () => {
+  assert.equal(Policy.pageOfWorkspaceId(1), 1)
+  assert.equal(Policy.pageOfWorkspaceId(7), 1)
+  assert.equal(Policy.pageOfWorkspaceId(13), 1)
+  assert.equal(Policy.pageOfWorkspaceId(8), 2)
+  assert.equal(Policy.pageOfWorkspaceId(18), 6)
+  assert.equal(Policy.pageOfWorkspaceId(-99), 0)
+  assert.equal(Policy.pageFromMinimizedTags(["omarchy-minimized-from-14"]), 2)
+
+  const now = 1_700_000_000_000
+  const pol = Policy.defaultPolicy()
+  pol.workspace.mutedPages = [3]
+
+  const p3 = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack", sourcePage: 3 }, pol, now, true, 1)
+  assert.equal(p3.showBanner, false)
+  assert.equal(p3.playSound, false)
+
+  pol.workspace.mutedPages = []
+  pol.workspace.currentPageOnly = true
+  const otherPage = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack", sourcePage: 4 }, pol, now, true, 1)
+  assert.equal(otherPage.showBanner, false)
+  const samePage = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack", sourcePage: 1 }, pol, now, true, 1)
+  assert.equal(samePage.showBanner, true)
+
+  const entries = [
+    { key: "a", app: "Slack", sourcePage: 1, ts: now, quiet: false, live: false },
+    { key: "b", app: "Cursor", sourcePage: 2, ts: now, quiet: false, live: true, actions: [{ id: "approve" }] },
+    { key: "c", app: "System", sourcePage: 0, ts: now, quiet: false, live: false }
+  ]
+  const filtered = Policy.filterEntriesForWorkspace(entries, pol, 1)
+  assert.equal(filtered.length, 2)
+
+  const summary = Policy.summarizeWorkspaceUnread(entries, now - 1000, pol)
+  assert.equal(summary.showOnSwitcher, true)
+  assert.equal(summary.unreadByPage["1"], 1)
+  assert.equal(summary.unreadByPage["2"], 1)
+  assert.equal(summary.pendingByPage["2"], 1)
+})
+
+test("agent defaults and quoted notification context", () => {
+  assert.equal(Policy.diagnosisSkill({summary:"Process crashed: editor"}), "omarchy-diagnose-crash")
+  assert.equal(Policy.diagnosisSkill({category:"error"}), "omarchy-diagnose-crash")
+  assert.equal(Policy.diagnosisSkill({summary:"Meeting"}), "computer-use")
+  const body = '$(touch sentinel)\n--inline'
+  const prompt = Policy.agentPrompt({body, sourcePage:3}, "computer-use", " explain ")
+  assert.match(prompt, /Use \$computer-use\./)
+  assert.match(prompt, /User instruction: explain/)
+  assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)), {app:"",summary:"",body,page:3})
+})
+
+test("helper copies and launches with the exact prompt as one argument", async () => {
+  const {tmpdir} = await import("node:os")
+  const {spawnSync} = await import("node:child_process")
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "notification-agent-"))
+  try {
+    for (const [name, script] of [["wl-copy", 'cat > "$CAPTURE/copy"'],
+      ["omarchy-agent-prompt", 'test "$#" = 1 && printf %s "$1" > "$CAPTURE/argv"']]) {
+      fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n" + script, {mode:0o700})
+    }
+    const prompt = "--inline\n$(exit 3) ' \" `echo sample`"
+    const result = spawnSync(path.join(__dirname,"../bin/send-to-agent"), ["--send",prompt],
+      {env:{...process.env, PATH:dir + ":" + process.env.PATH, CAPTURE:dir}})
+    assert.equal(result.status, 0)
+    for (const file of ["copy","argv"]) assert.equal(fs.readFileSync(path.join(dir,file),"utf8"),prompt)
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true})
+  }
+})

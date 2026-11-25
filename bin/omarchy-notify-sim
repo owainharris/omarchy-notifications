@@ -1,0 +1,358 @@
+#!/usr/bin/python3
+"""Interactive notification demos and isolated live protocol checks."""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess as sp
+import sys
+import struct
+import zlib
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "bin/omarchy-notify"
+HOOK = ROOT / "bin/cursor-approve-hook"
+SCENARIOS = {
+    "media": "Screenshots, photos and Now Playing album art",
+    "mixed": "Multi-app burst ending with a live Agent reply",
+    "cursor-burst": "Cursor approval stack (--count N, optional --coalesce latest)",
+    "interactive": "Answer a decision, then send inline feedback",
+    "2fa": "GitHub verification code and quick-copy chip",
+    "markup-safety": "Inspect formatted text and an inert tracker URL",
+    "mute-demo": "Exercise five mute settings in a temporary notification center",
+    "clear": "Clear all desktop notification history",
+    "list": "List scenarios",
+}
+
+
+def run(*args):
+    p = sp.run(args, capture_output=True, text=True, cwd=ROOT, timeout=30)
+    if p.returncode:
+        raise RuntimeError(p.stderr.strip() or p.stdout.strip() or str(p.returncode))
+    return p.stdout.strip()
+
+
+def ipc(*args):
+    return run("omarchy-shell", "notifications", *args)
+
+
+def picture(width, height, hue):
+    return b"".join(bytes(((x // 5 + hue) % 256, (y // 4 + 70) % 256,
+                           185 if x < width * .7 else 72, 255))
+                    for y in range(height) for x in range(width))
+
+
+def png(path, width, height, hue):
+    def chunk(kind, data):
+        raw = kind + data
+        return struct.pack(">I", len(data)) + raw + struct.pack(">I", zlib.crc32(raw))
+    pixels = picture(width, height, hue)
+    stride = width * 4
+    data = b"".join(b"\0" + pixels[i:i+stride] for i in range(0, len(pixels), stride))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", width,height,8,6,0,0,0))
+                     + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
+
+
+def send_pixels(app, title, body, pixels, desktop):
+    from gi.repository import GLib, Gio
+    hints = {"image-data": GLib.Variant("(iiibiiay)", (256,256,1024,True,8,4,pixels)),
+             "desktop-entry": GLib.Variant("s",desktop)}
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    bus.call_sync("org.freedesktop.Notifications","/org/freedesktop/Notifications",
+                  "org.freedesktop.Notifications","Notify",GLib.Variant("(susssasa{sv}i)",
+                  (app,0,"",title,body,[],hints,-1)),None,Gio.DBusCallFlags.NONE,3000,None)
+
+
+def media_demo():
+    folder = Path(os.environ["XDG_RUNTIME_DIR"]) / "kudos-notify-sim"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    def file_message(app,title,body,name,w,h,hue,*options):
+        path = folder / name
+        png(path,w,h,hue)
+        run(CLI,"send",title,body,"--app",app,"--image",path,*options)
+    file_message("Screenshot","Screenshot saved","Wide landscape","screenshot.png",1600,900,40)
+    pixels = picture(256,256,120)
+    send_pixels("Phone","Photo from Phone","Shared photo",pixels,"phone")
+    file_message("Gallery","Tall image","Portrait","tall.png",240,1200,230)
+    for i in range(5):
+        file_message("Spotify",f"Track {i+1}","Sim Artist · Sim Album",f"cover-{i}.png",
+                     600,600,i*46,"--desktop-entry","spotify")
+        time.sleep(.4)
+    send_pixels("Google Chrome","Apple Music","<a href=\"https://music.apple.com/\">music.apple.com</a>\n\nSim Artist",pixels,"chrome-simpwa-Default")
+    run(CLI,"send","Bad path","No preview","--app","Path check","--image","/proc/self/environ")
+    return folder
+
+
+def simulate(args):
+    def send(app, title, body, *flags):
+        print(run(CLI, "send", title, body, "--app", app, *flags), flush=True)
+
+    scenario = args.scenario
+    if scenario == "media":
+        media_demo()
+    if scenario == "list":
+        for name, description in SCENARIOS.items():
+            print(f"{name:15} {description}")
+    if scenario == "clear":
+        print(ipc("clearAll"))
+    if scenario in ("cursor-burst", "mixed"):
+        mode = ["--coalesce", args.coalesce] if args.coalesce else []
+        for i in range(args.count):
+            send("Cursor", f"Approve edit {i + 1}?", "Review the proposed change",
+                 "--group", "cursor-approvals", "--action", "approve:Approve",
+                 "--action", "decline:Decline", *mode)
+    if scenario in ("2fa", "mixed"):
+        send("GitHub", "Verification code", "Your verification code is 482913.")
+    if scenario == "markup-safety":
+        send("Markup demo", "<b>Plain text check</b>",
+             '<img src="https://tracker.invalid/pixel"><i>Visible message</i>')
+    if scenario == "mixed":
+        for app, title, body in [("Grok Bot", "Analysis complete", "Your report is ready"),
+                                 ("Teams", "Design review", "Can you review the draft?"),
+                                 ("Calendar", "Standup", "Starts in 5 minutes")]:
+            send(app, title, body)
+    if scenario == "interactive":
+        sp.run([CLI, "ask", "Approve the simulated edit?", "--app", "Agent"], check=True)
+    if scenario in ("interactive", "mixed"):
+        sp.run([CLI, "reply", "What should the agent do next?", "--app", "Agent"], check=True)
+
+
+def expect(actual, expected):
+    if actual != expected:
+        raise ValueError(f"expected {expected!r}, received {actual!r}")
+
+
+def inspect():
+    return json.loads(run("omarchy-shell", "simInspector", "snapshot"))
+
+
+def roundtrip(hook, action):
+    command = [HOOK] if hook else [CLI, "reply" if action == "reply" else "ask", "Simulator prompt"]
+    with sp.Popen(command, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True,
+                  start_new_session=True, env=dict(os.environ, KUDOS_NOTIF_FORCE_PROMPT="1")) as p:
+        try:
+            p.stdin.write('{"command":"echo simulated"}')
+            p.stdin.close()
+            deadline = time.monotonic() + 6
+            while not inspect()["pending"]:
+                if p.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("prompt did not appear")
+                time.sleep(.05)
+            message = "Please revise the simulated edit."
+            expect(ipc("replyLatest", message) if action == "reply" else
+                   ipc("invokeLatestAction", action), "ok")
+            expect(p.wait(5), 0)
+            result = json.load(p.stdout)
+            if hook:
+                expected = {"permission": "allow"} if action == "approve" else {
+                    "permission": "deny", "user_message": message if action == "reply"
+                    else "Declined from Omarchy notification."}
+            else:
+                result.pop("id")
+                expected = ({"status": "reply", "text": message} if action == "reply"
+                            else {"status": "action", "action": action})
+            expect(result, expected)
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+            ipc("clearAll")
+
+
+def mute(mode, demo):
+    ipc("muteGlobal", "none", "none")
+    ipc("muteApp", "simulator", "none", "none")
+    if mode == "profile":
+        ipc("toggleProfile", "deep-work")
+        profile = next(p for p in inspect()["policy"]["profiles"] if p["id"] == "deep-work")
+        expect(profile["enabled"], True)
+    elif mode == "app":
+        ipc("muteApp", "simulator", "both", "1h")
+        app = inspect()["policy"]["apps"]["simulator"]
+        expect([app["muteBanners"], app["muteSound"]], [True, True])
+    else:
+        ipc("muteGlobal", mode, "forever")
+        rule = inspect()["policy"]["globalMute"]
+        expect([rule["banners"], rule["sound"]], [mode != "sound", mode != "banners"])
+    ipc("clearAll")
+    run(CLI, "send", f"Mute demo • {mode}", "Sample notification", "--app", "Simulator")
+    if mode != "profile":
+        expect(inspect()["banners"], int(mode == "sound"))
+    if demo:
+        input(f"{mode} active. Press Enter to continue. ")
+
+
+def memory():
+    data = {}
+    for pid in run("pgrep", "-x", "quickshell").splitlines():
+        proc = Path("/proc") / pid
+        if str(SHELL / "shell").encode() not in (proc / "cmdline").read_bytes().split(b"\0"):
+            continue
+        data[pid] = {line.split(":")[0]: int(line.split()[1]) for line in
+                     (proc / "smaps_rollup").read_text().splitlines()
+                     if line.startswith(("Rss:", "Pss:"))}
+    if not data:
+        raise RuntimeError("desktop quickshell process missing")
+    return data
+
+
+def worker(args):
+    rows = []
+    def check(name, fn, *values):
+        try:
+            fn(*values)
+            rows.append((name, "PASS", ""))
+        except Exception as exc:
+            rows.append((name, "FAIL", str(exc)))
+    demo = args.cmd == "sim"
+    if not demo:
+        check("node unit tests", run, "node", "--test", *sorted((ROOT / "tests").glob("*.test.mjs")))
+        check("plugin validation", run, "omarchy", "plugin", "validate", ROOT)
+    with tempfile.TemporaryDirectory() as temp:
+        shell = Path(temp) / "shell"
+        shell.mkdir()
+        for name in ["Commons", "Ui", "services"]:
+            (shell / name).symlink_to(SHELL / "shell" / name)
+        (shell / "plugin").symlink_to(ROOT)
+        (shell / "shell.qml").write_text('''import Quickshell
+import Quickshell.Io
+import "plugin"
+ShellRoot {
+    Service { id: daemon }
+    IpcHandler {
+        target: "simInspector"
+        function snapshot(): string {
+            return JSON.stringify({policy: daemon.policy, pending: daemon.pendingAskCount,
+                                   entries: daemon.entries, unread: daemon.unreadCount, banners: daemon.banners.length})
+        }
+    }
+}
+''')
+        history = Path(temp) / "kudos-notifications/history.jsonl"
+        history.parent.mkdir()
+        thumb_dir = history.parent / "thumbs"
+        thumb_dir.mkdir()
+        cached = thumb_dir / "n-1-1.png"
+        png(cached,8,8,72)
+        stamp = int(time.time()*1000)
+        history.write_text("\n".join(json.dumps(row) for row in [
+            dict(key="legacy",ts=stamp,image="image://qsimage/9/9"),
+            dict(key="n-1-1",ts=stamp,mediaThumb=str(cached))]))
+        os.environ.update(OMARCHY_PATH=temp, XDG_STATE_HOME=temp, XDG_CACHE_HOME=temp)
+        with tempfile.TemporaryFile(mode="w+") as log, sp.Popen(
+                ["quickshell", "-n", "-p", shell], stdout=log, stderr=log) as server:
+            try:
+                for _ in range(80):
+                    if server.poll() is not None:
+                        log.seek(0)
+                        raise RuntimeError(log.read()[-2200:])
+                    try:
+                        if ipc("ping") == "ok":
+                            break
+                    except RuntimeError:
+                        time.sleep(.1)
+                else:
+                    raise RuntimeError("private notification service did not start")
+                if not demo:
+                    def capabilities():
+                        from gi.repository import Gio
+                        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+                        caps, = bus.call_sync("org.freedesktop.Notifications",
+                            "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                            "GetCapabilities", None, None, Gio.DBusCallFlags.NONE, 3000, None).unpack()
+                        expect({"actions", "inline-reply"}.issubset(caps), True)
+                    check("D-Bus capabilities", capabilities)
+                    def migration_and_purge():
+                        legacy = {e["key"]: e for e in inspect()["entries"]}
+                        expect(legacy["legacy"]["mediaKind"], "")
+                        expect(legacy["n-1-1"]["mediaThumb"], str(cached))
+                        ipc("setMediaThumbnails","false")
+                        expect(any(e["mediaThumb"] for e in inspect()["entries"]),False)
+                        for _ in range(50):
+                            if not cached.exists(): break
+                            time.sleep(.02)
+                        expect(list(thumb_dir.glob("*.png")),[])
+                        ipc("setMediaThumbnails","true")
+                    check("legacy migration and thumbnail purge", migration_and_purge)
+                    def media_checks():
+                        ipc("clearAll")
+                        folder = media_demo()
+                        rows = inspect()["entries"]
+                        spotify = [e for e in rows if e["playerKey"] == "spotify::now-playing"]
+                        expect(len(spotify),1)
+                        expect((spotify[0]["updateCount"],spotify[0]["quiet"]),(4,True))
+                        expect(inspect()["unread"],sum(not e["quiet"] for e in rows))
+                        by_title = {e["summary"]:e for e in rows}
+                        expect(by_title["Apple Music"]["playerKey"],"music.apple.com::now-playing")
+                        expect(by_title["Apple Music"]["body"],"Sim Artist")
+                        expect(by_title["Bad path"]["mediaKind"],"")
+                        expect(by_title["Screenshot saved"]["mediaFile"],str(folder/"screenshot.png"))
+                        run(CLI,"send","Verification code","Your verification code is 482913","--image",folder/"screenshot.png")
+                        expect(inspect()["entries"][0]["mediaKind"],"")
+                        ipc("flushHistory")
+                        history = Path(temp)/"kudos-notifications/history.jsonl"
+                        for _ in range(50):
+                            if history.exists() and "482913" in history.read_text(): break
+                            time.sleep(.05)
+                        stored = history.read_text()
+                        expect("482913" in stored and "image://" not in stored, True)
+                        ipc("setMediaThumbnails","false")
+                        expect(any(e["mediaThumb"] for e in inspect()["entries"]),False)
+                        def pss():
+                            return int(next(l.split()[1] for l in Path(f"/proc/{server.pid}/smaps_rollup").read_text().splitlines() if l.startswith("Pss:")))
+                        pixels = picture(256,256,72)
+                        start = pss()
+                        for i in range(20): send_pixels("Spotify",f"Track {i}","Sim Artist",pixels,"spotify")
+                        time.sleep(.5)
+                        delta = pss() - start
+                        if delta >= 8192: raise AssertionError(f"Pss grew {delta} KiB")
+                        ipc("clearAll")
+                    check("media delivery, history, privacy and memory",media_checks)
+                    for hook in [False, True]:
+                        for action in ["approve", "decline", "reply"]:
+                            check(f"{'hook' if hook else 'CLI'} {action}", roundtrip, hook, action)
+                for mode in ["banners", "sound", "both", "app", "profile"]:
+                    if demo:
+                        mute(mode, True)
+                    else:
+                        check("mute " + mode, mute, mode, False)
+            finally:
+                server.terminate()
+                server.wait(5)
+                log.seek(0)
+                errors = [line.strip() for line in log if any(marker in line for marker in
+                          ("TypeError:", "ReferenceError:", "SyntaxError:", "Unable to assign", "Binding loop"))]
+                if not demo:
+                    check("QML runtime errors", expect, errors, [])
+    if demo:
+        return 0
+    footprint = {}
+    check("desktop memory (KiB)", lambda: footprint.update(memory()))
+    if args.json:
+        print(json.dumps({"checks": [dict(name=n, status=s, detail=d) for n,s,d in rows],
+                          "memory_kib": footprint}))
+    else:
+        for name, status, detail in rows:
+            print(f"{status:4}  {name:22} {detail}")
+        print("Desktop quickshell KiB", footprint)
+    return int(any(s == "FAIL" for _, s, _ in rows))
+
+
+SHELL = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"))
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="cmd", required=True)
+    sim = subs.add_parser("sim")
+    sim.add_argument("scenario", choices=SCENARIOS)
+    sim.add_argument("--count", "-n", type=int, default=3)
+    sim.add_argument("--coalesce", choices=["stack", "latest"])
+    subs.add_parser("test").add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    if args.cmd == "test" or args.scenario == "mute-demo":
+        if os.environ.pop("OMARCHY_SIM_PRIVATE", "") == "1":
+            sys.exit(worker(args))
+        sys.exit(sp.call(["dbus-run-session", "--", __file__, *sys.argv[1:]],
+                         env=dict(os.environ, OMARCHY_SIM_PRIVATE="1")))
+    simulate(args)
