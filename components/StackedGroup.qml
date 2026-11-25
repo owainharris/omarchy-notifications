@@ -45,31 +45,49 @@ Item {
   readonly property real peekInset: Style.space(8)
   readonly property bool floating: !!service && service.showDrawerBackground === false
 
-  // ---- dock-folder fan entrance (driven by the drawer, see Panel.qml)
+  // ---- macOS dock-folder fan entrance (driven by the drawer, see Panel.qml)
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
+  property int cardIndex: 0
   property real reveal: 1
-  opacity: reveal
+  opacity: Math.min(1, reveal * 1.35)
   transform: [
     Scale {
       origin.x: root.width / 2
       origin.y: 0
-      xScale: 0.95 + 0.05 * root.reveal
-      yScale: 0.95 + 0.05 * root.reveal
+      xScale: 0.90 + 0.10 * root.reveal
+      yScale: 0.90 + 0.10 * root.reveal
     },
-    Translate { y: -Style.space(12) * (1 - root.reveal) }
+    Rotation {
+      origin.x: root.width / 2
+      origin.y: 0
+      angle: (root.cardIndex === 0 ? 0 : (root.cardIndex % 2 === 1 ? -1.4 : 1.4)) * (1 - root.reveal)
+    },
+    Translate {
+      y: -(Style.space(22) + Math.min(root.cardIndex, 5) * Style.space(38)) * (1 - root.reveal)
+    }
   ]
   function play(index, step) {
+    cardIndex = index
     revealAnim.stop()
-    revealAnim.delay = Policy.fanDelay(index, step)
+    revealPause.duration = root.motion(Policy.fanDelay(index, step))
+    revealNumAnim.duration = root.motion(320)
     reveal = 0
     revealAnim.start()
   }
   function settle() { revealAnim.stop(); reveal = 1 }
   SequentialAnimation {
     id: revealAnim
-    property int delay: 0
-    PauseAnimation { duration: root.motion(revealAnim.delay) }
-    NumberAnimation { target: root; property: "reveal"; to: 1; duration: root.motion(220); easing.type: Easing.OutCubic }
+    PauseAnimation { id: revealPause; duration: 0 }
+    NumberAnimation {
+      id: revealNumAnim
+      target: root
+      property: "reveal"
+      from: 0
+      to: 1
+      duration: 320
+      easing.type: Easing.OutBack
+      easing.overshoot: 0.45
+    }
   }
 
   implicitHeight: root.isStack ? collapsedWrap.implicitHeight : singleCard.implicitHeight

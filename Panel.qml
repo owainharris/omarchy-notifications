@@ -207,29 +207,37 @@ Panel {
   function focusGroup(gk) {
     if (!gk) return
     root.cascadeAt = root.openAnim !== "None" ? Date.now() : 0
-    root.cascadeStep = 35
+    root.cascadeStep = 50
     focusedGroupKey = gk
     focusFlick.contentY = 0
     if (root.openAnim !== "None") { focusBar.reveal = 0; focusBarAnim.restart() } else focusBar.reveal = 1
-    cascade(focusRepeater, 35)
+    Qt.callLater(function() { cascade(focusRepeater, 50) })
   }
 
   function unfocusGroup() {
     if (!focusedGroupKey) return
     focusedGroupKey = ""
-    cascade(groupRepeater, 35)
+    Qt.callLater(function() { cascade(groupRepeater, 45) })
   }
 
   function playOpen() {
     if (root.openAnim === "Slide" || root.openAnim === "Scale") {
       contentReveal = 0
-      contentAnim.restart()
+      Qt.callLater(function() { contentAnim.restart() })
     } else {
       contentAnim.stop()
       contentReveal = 1
     }
-    if (root.openAnim === "Fan") cascade(focusedGroupKey ? focusRepeater : groupRepeater, 40)
-    else cascade(null, 40)
+    if (root.openAnim === "Fan") {
+      var rep = focusedGroupKey ? focusRepeater : groupRepeater
+      for (var i = 0; i < rep.count; i++) {
+        var it = rep.itemAt(i)
+        if (it) it.reveal = 0
+      }
+      Qt.callLater(function() { cascade(rep, 50) })
+    } else {
+      cascade(null, 50)
+    }
   }
 
   function toggleSearch() {
@@ -1020,32 +1028,47 @@ Panel {
                 showBody: root.showBody
                 unread: !modelData.quiet && Number(modelData.ts || 0) > root.readMark
 
-                // Drill-in cascade: y -14 -> 0, scale 0.95 -> 1, opacity 0 -> 1.
-                property real reveal: 1
-                opacity: reveal
+                // macOS Dock-Folder stack unfurl: cards fan downward from the top card.
+                property real reveal: root.openAnim !== "None" ? 0 : 1
+                opacity: Math.min(1, reveal * 1.35)
                 transform: [
                   Scale {
                     origin.x: focusCard.width / 2
                     origin.y: 0
-                    xScale: 0.95 + 0.05 * focusCard.reveal
-                    yScale: 0.95 + 0.05 * focusCard.reveal
+                    xScale: 0.90 + 0.10 * focusCard.reveal
+                    yScale: 0.90 + 0.10 * focusCard.reveal
                   },
-                  Translate { y: -Style.space(14) * (1 - focusCard.reveal) }
+                  Rotation {
+                    origin.x: focusCard.width / 2
+                    origin.y: 0
+                    angle: (focusCard.index === 0 ? 0 : (focusCard.index % 2 === 1 ? -1.8 : 1.8)) * (1 - focusCard.reveal)
+                  },
+                  Translate {
+                    y: -(Style.space(26) + Math.min(focusCard.index, 5) * Style.space(54)) * (1 - focusCard.reveal)
+                  }
                 ]
                 function play(i, step) {
                   cardAnim.stop()
-                  cardAnim.delay = Policy.fanDelay(i, step)
+                  cardPause.duration = root.motion(Policy.fanDelay(i, step))
+                  cardRevealAnim.duration = root.motion(340)
                   reveal = 0
                   cardAnim.start()
                 }
                 function settle() { cardAnim.stop(); reveal = 1 }
                 SequentialAnimation {
                   id: cardAnim
-                  property int delay: 0
-                  PauseAnimation { duration: root.motion(cardAnim.delay) }
-                  NumberAnimation { target: focusCard; property: "reveal"; to: 1; duration: root.motion(220); easing.type: Easing.OutCubic }
+                  PauseAnimation { id: cardPause; duration: 0 }
+                  NumberAnimation {
+                    id: cardRevealAnim
+                    target: focusCard
+                    property: "reveal"
+                    from: 0
+                    to: 1
+                    duration: 340
+                    easing.type: Easing.OutBack
+                    easing.overshoot: 0.55
+                  }
                 }
-                Component.onCompleted: if (root.cascadeAt > 0 && Date.now() - root.cascadeAt < 300) play(index, root.cascadeStep)
 
                 onCardClicked: if (root.svc) root.svc.focusEntryApp(modelData)
                 onClearRequested: if (root.svc) root.svc.clearOne(String(modelData.key || ""))
