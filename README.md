@@ -15,6 +15,8 @@ A macOS and Herald inspired notification daemon and Notification Center plugin f
 - **Granular muting & schedules:** Mute popups, sound, or both globally or per app, timed durations, Focus allowlist, and editable scheduled profiles.
 - **Rich media thumbnails:** Separate thumbnail previews for screenshots, `image-data`, and album art, with quiet Now Playing coalescing per player.
 - **6-page shared workspace support:** Current-workspace scope toggle, per-page mute chips (`P1`–`P6`), and live unread badges synced to `kudos.pages`.
+- **Close, hide, or snooze:** Close removes a notification everywhere, Hide popup takes a banner off screen but keeps it in the center, and Snooze hides it from both for the default time (Settings → General) or a custom number of minutes, then brings it back as new.
+- **Sticky banners:** "Keep until closed or acted on" keeps banners up until you close, click, act on, or reply to them; otherwise they hide after the banner duration (2–60 s).
 - **Live Design System:** Follow Omarchy, Dark, Light, or Custom theme with Hex/RGB inputs, `/usr/bin/hyprpicker` screen eyedropper, and live padding/border/radius/gap controls.
 
 ## Testing

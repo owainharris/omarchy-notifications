@@ -26,6 +26,7 @@ Item {
   signal toggleExpanded()
   signal clearGroupRequested(string groupKey)
   signal clearItemRequested(string key)
+  signal snoozeRequested(var keys, int minutes)
   signal muteAppRequested(string appKey, string appName)
   signal actionTriggered(string key, string actionId)
   signal replySubmitted(string key, string text)
@@ -100,6 +101,7 @@ Item {
 
       onCardClicked: root.count === 1 && root.topItem.execArgv ? root.openItemRequested(root.topItem) : root.toggleExpanded()
       onClearRequested: root.clearGroupRequested(String(group.groupKey || ""))
+      onSnoozeRequested: function(minutes) { root.snoozeRequested(root.items.map(function(e) { return String(e.key || "") }), minutes) }
       onMuteAppRequested: root.muteAppRequested(String(group.appKey || ""), String(group.appName || ""))
       onActionTriggered: function(actionId) { root.actionTriggered(String(root.topItem.key || ""), actionId) }
       onReplySubmitted: function(text) { root.replySubmitted(String(root.topItem.key || ""), text) }
@@ -257,6 +259,7 @@ Item {
 
         onCardClicked: root.openItemRequested(modelData)
         onClearRequested: root.clearItemRequested(String(modelData.key || ""))
+        onSnoozeRequested: function(minutes) { root.snoozeRequested([String(modelData.key || "")], minutes) }
         onMuteAppRequested: root.muteAppRequested(String(group.appKey || ""), String(group.appName || ""))
         onActionTriggered: function(actionId) { root.actionTriggered(String(modelData.key || ""), actionId) }
         onReplySubmitted: function(text) { root.replySubmitted(String(modelData.key || ""), text) }

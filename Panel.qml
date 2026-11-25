@@ -27,6 +27,7 @@ Panel {
   readonly property int maxItems: svc && svc.policy.general.maxItems !== undefined ? svc.policy.general.maxItems : setting("maxItems", 400)
   readonly property bool soundEnabled: svc && svc.policy.general.soundEnabled !== undefined ? svc.policy.general.soundEnabled : setting("soundEnabled", true)
   readonly property int bannerDurationMs: svc && svc.policy.general.bannerDurationMs !== undefined ? svc.policy.general.bannerDurationMs : setting("bannerDurationMs", 7000)
+  readonly property bool keepBannersUntilActed: svc && svc.policy.general.keepBannersUntilActed !== undefined ? svc.policy.general.keepBannersUntilActed : setting("keepBannersUntilActed", false)
   readonly property bool showBody: svc && svc.policy.general.showBody !== undefined ? svc.policy.general.showBody : setting("showBody", true)
   readonly property bool showMediaThumbnails: svc && svc.policy.general.showMediaThumbnails !== undefined ? svc.policy.general.showMediaThumbnails : setting("showMediaThumbnails", true)
 
@@ -53,7 +54,8 @@ Panel {
     svc.keepDays = keepDays
     svc.maxItems = maxItems
     svc.soundEnabled = soundEnabled
-    svc.bannerDurationMs = bannerDurationMs
+    svc.bannerDurationMs = Policy.clampBannerDuration(bannerDurationMs)
+    svc.keepBannersUntilActed = keepBannersUntilActed
     svc.showBody = showBody
     svc.showMediaThumbnails = showMediaThumbnails
   }
@@ -63,6 +65,7 @@ Panel {
   onMaxItemsChanged: pushSettings()
   onSoundEnabledChanged: pushSettings()
   onBannerDurationMsChanged: pushSettings()
+  onKeepBannersUntilActedChanged: pushSettings()
   onShowBodyChanged: pushSettings()
   onShowMediaThumbnailsChanged: pushSettings()
 
@@ -77,6 +80,20 @@ Panel {
   property double readMark: 0
   property bool picking: false
   property bool settingsOpen: false
+  property int settingsTab: 0
+
+  // Opens the center straight on a settings tab: general, profiles or design.
+  ShellIpc {
+    target: "kudos.notifications.settings"
+    function open(tab: string): string {
+      var i = ["general", "profiles", "design"].indexOf(String(tab || "").toLowerCase())
+      root.settingsTab = Math.max(0, i)
+      root.open()
+      root.settingsOpen = true
+      return "ok"
+    }
+    function close(): string { root.close(); return "ok" }
+  }
   property bool searching: false
   property string searchQuery: ""
   property bool focusDrawerOpen: false
@@ -86,7 +103,7 @@ Panel {
   property var expandedGroups: ({})
   property double now: Date.now()
 
-  readonly property var entries: svc ? svc.entries : []
+  readonly property var entries: svc ? svc.activeEntries : []
   readonly property int currentPage: svc ? svc.currentPage : 0
   readonly property bool currentPageOnly: !!(svc && svc.policy && svc.policy.workspace && svc.policy.workspace.currentPageOnly)
   readonly property int unread: svc ? svc.unreadCount : 0
@@ -258,7 +275,7 @@ Panel {
           service: root.svc
           panelRoot: root
           mediaLabel: strings.t("settings.mediaThumbnails")
-          height: Math.min(Style.space(570), panel.usableCardHeight - panel.verticalContentInset)
+          height: Math.min(Style.space(780), panel.usableCardHeight - panel.verticalContentInset)
           onBack: { root.settingsOpen = false; panelCol.forceActiveFocus() }
         }
       }
@@ -621,6 +638,7 @@ Panel {
               onToggleExpanded: root.toggleGroupExpanded(String(modelData.groupKey || ""))
               onClearGroupRequested: function(gk) { if (root.svc) root.svc.clearGroup(gk) }
               onClearItemRequested: function(key) { if (root.svc) root.svc.clearOne(key) }
+              onSnoozeRequested: function(keys, minutes) { if (root.svc) root.svc.snoozeEntries(keys, minutes) }
               onMuteAppRequested: function(ak, name) { root.openAppMute(ak, name) }
               onActionTriggered: function(key, actionId) { if (root.svc) root.svc.invokeAction(key, actionId) }
               onReplySubmitted: function(key, text) { if (root.svc) root.svc.sendReply(key, text) }

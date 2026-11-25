@@ -29,7 +29,8 @@
       "soundEnabled": true,
       "bannerDurationMs": 7000,
       "showBody": true,
-      "showMediaThumbnails": true
+      "showMediaThumbnails": true,
+      "keepBannersUntilActed": false
     },
     "schema": [
       {
@@ -57,10 +58,17 @@
         "type": "integer",
         "label": "Banner duration (ms)",
         "min": 2000,
-        "max": 30000,
+        "max": 60000,
         "step": 1000,
         "defaultValue": 7000,
         "description": "How long normal toast banners stay visible before moving quietly into the center."
+      },
+      {
+        "key": "keepBannersUntilActed",
+        "type": "boolean",
+        "label": "Keep until closed or acted on",
+        "defaultValue": false,
+        "description": "Banners stay on screen until you close, click, act on, or reply to them instead of hiding after the banner duration."
       },
       {
         "key": "keepDays",

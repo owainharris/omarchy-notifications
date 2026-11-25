@@ -26,10 +26,18 @@ Item {
   property bool stackHasPendingAsk: false
   property bool isBanner: false
   property bool unread: false
+  property bool snoozing: false
+  readonly property bool allowSnooze: !!(entry && entry.key) && !!service && typeof service.snoozeEntries === "function"
+  readonly property int defaultSnoozeMin: service && service.policy ? Policy.clampSnoozeMinutes((service.policy.general || {}).defaultSnoozeMin) : 15
+  onSnoozingChanged: if (snoozing && isBanner && service && entry.key) service.holdBanner(entry.key)
+  function requestSnooze(minutes) {
+    snoozing = false
+    snoozeRequested(Policy.clampSnoozeMinutes(minutes))
+  }
 
   property bool composing: false
   readonly property string entryIdentity: String(entry.key || "") + "/" + String(entry.revision || 0)
-  onEntryIdentityChanged: composing = false
+  onEntryIdentityChanged: { composing = false; snoozing = false }
   readonly property string agentHelper: decodeURIComponent(Qt.resolvedUrl("../bin/send-to-agent").toString().replace(/^file:\/\//, ""))
   property var skills: []
   Process {
@@ -53,7 +61,9 @@ Item {
   property bool previewOpen: false
   onEntryChanged: previewOpen = false
   signal cardClicked()
-  signal clearRequested()
+  signal clearRequested()          // remove completely (banner and center)
+  signal hidePopupRequested()       // banner only: hide from screen, keep in center
+  signal snoozeRequested(int minutes)
   signal muteAppRequested()
   signal actionTriggered(string actionId)
   signal replySubmitted(string text)
@@ -145,7 +155,8 @@ Item {
       onPressed: function(mouse) {
         root.pressRevision = Number(entry.revision || 0)
         if (mouse.button === Qt.RightButton) {
-          root.clearRequested()
+          if (root.isBanner) root.hidePopupRequested()
+          else root.clearRequested()
         }
       }
       onClicked: function(mouse) {
@@ -247,6 +258,64 @@ Item {
             font.pixelSize: Style.font.bodySmall
           }
 
+          // Snooze (visible on hover): opens the inline snooze row
+          Rectangle {
+            visible: cardHover.hovered && root.allowSnooze
+            width: Style.space(22)
+            height: Style.space(20)
+            radius: Style.space(5)
+            color: root.snoozing ? Util.alpha(root.themeAccentInk, 0.2) : snoozeHover.hovered ? Util.alpha(root.textPrimary, 0.14) : "transparent"
+            Accessible.role: Accessible.Button
+            Accessible.name: "Snooze"
+
+            HoverHandler { id: snoozeHover }
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "\u{f068e}" // md-alarm-snooze
+              color: root.snoozing ? root.themeAccentInk : snoozeHover.hovered ? root.textPrimary : root.textMuted
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: function(mouse) {
+                mouse.accepted = true
+                root.snoozing = !root.snoozing
+              }
+            }
+          }
+
+          // Hide popup (banners only): leaves it in the center
+          Rectangle {
+            visible: cardHover.hovered && root.isBanner
+            width: Style.space(22)
+            height: Style.space(20)
+            radius: Style.space(5)
+            color: hideHover.hovered ? Util.alpha(root.textPrimary, 0.14) : "transparent"
+            Accessible.role: Accessible.Button
+            Accessible.name: "Hide popup"
+
+            HoverHandler { id: hideHover }
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "\u{f06d1}" // md-eye-off-outline
+              color: hideHover.hovered ? root.textPrimary : root.textMuted
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: function(mouse) {
+                mouse.accepted = true
+                root.hidePopupRequested()
+              }
+            }
+          }
+
           // Quick Mute App button (visible on hover)
           Rectangle {
             visible: cardHover.hovered
@@ -282,6 +351,8 @@ Item {
             radius: Style.space(5)
             color: closeHover.hovered ? Util.alpha(root.themeDangerInk, 0.22) : "transparent"
 
+            Accessible.role: Accessible.Button
+            Accessible.name: "Close notification"
             HoverHandler { id: closeHover }
             Text {
               anchors.centerIn: parent
@@ -661,6 +732,100 @@ Item {
                 root.replyOpen = false
               }
             }
+          }
+        }
+      }
+
+      // Inline snooze row: default, quick presets, or custom minutes
+      Row {
+        id: snoozeRow
+        visible: root.snoozing
+        width: parent.width
+        spacing: Style.space(5)
+        readonly property var presets: {
+          var out = [root.defaultSnoozeMin]
+          if (out.indexOf(30) < 0) out.push(30)
+          if (out.indexOf(60) < 0) out.push(60)
+          return out
+        }
+        Repeater {
+          model: snoozeRow.presets
+          Rectangle {
+            id: presetChip
+            required property int modelData
+            required property int index
+            width: presetText.implicitWidth + Style.space(14)
+            height: Style.space(24)
+            radius: Style.space(6)
+            color: presetHover.hovered ? Util.alpha(root.themeAccentInk, 0.22) : Util.alpha(root.themeAccentInk, index === 0 ? 0.16 : 0.08)
+            border.width: 1
+            border.color: Util.alpha(root.themeAccentInk, index === 0 ? 0.55 : 0.3)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Snooze " + presetText.text
+            Text {
+              id: presetText
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: Policy.formatSnoozeLabel(presetChip.modelData, true)
+              color: root.themeAccentInk
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.weight: presetChip.index === 0 ? Font.DemiBold : Font.Normal
+            }
+            HoverHandler { id: presetHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: root.requestSnooze(presetChip.modelData) }
+          }
+        }
+        TextField {
+          id: snoozeMinutes
+          width: Style.space(52)
+          height: Style.space(24)
+          padding: 0
+          leftPadding: Style.space(6)
+          rightPadding: Style.space(6)
+          placeholderText: "min"
+          placeholderTextColor: Util.alpha(root.textMuted, 0.7)
+          color: root.textPrimary
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          verticalAlignment: TextInput.AlignVCenter
+          inputMethodHints: Qt.ImhDigitsOnly
+          validator: IntValidator { bottom: 1; top: 1440 }
+          Accessible.name: "Custom snooze minutes"
+          background: Rectangle {
+            radius: Style.space(6)
+            color: Util.alpha(root.textPrimary, 0.05)
+            border.width: snoozeMinutes.activeFocus ? 2 : 1
+            border.color: snoozeMinutes.activeFocus ? root.themeAccentInk : Util.alpha(root.textPrimary, 0.16)
+          }
+          onActiveFocusChanged: if (root.isBanner) root.replyFocusChanged(activeFocus)
+          onAccepted: if (acceptableInput) root.requestSnooze(Number(text))
+        }
+        Rectangle {
+          id: snoozeConfirm
+          readonly property bool ready: snoozeMinutes.acceptableInput && snoozeMinutes.text.length > 0
+          width: snoozeConfirmText.implicitWidth + Style.space(16)
+          height: Style.space(24)
+          radius: Style.space(6)
+          opacity: ready ? 1 : 0.45
+          color: root.themeAccentInk
+          Accessible.role: Accessible.Button
+          Accessible.name: "Snooze"
+          Text {
+            id: snoozeConfirmText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "Snooze"
+            color: root.themeOnAccent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.weight: Font.DemiBold
+          }
+          MouseArea {
+            anchors.fill: parent
+            enabled: snoozeConfirm.ready
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(mouse) { mouse.accepted = true; root.requestSnooze(Number(snoozeMinutes.text)) }
           }
         }
       }

@@ -221,3 +221,65 @@ test("helper copies and launches with the exact prompt as one argument", async (
     fs.rmSync(dir,{recursive:true,force:true})
   }
 })
+
+test("banner timeout honors duration, keep-until-acted, asks and media", () => {
+  const t = (o) => Policy.bannerTimeoutMs(o)
+  assert.equal(t({ durationMs: 7000 }), 7000)
+  assert.equal(t({ durationMs: 45000 }), 45000)
+  assert.equal(t({ durationMs: 500 }), 2000)
+  assert.equal(t({ durationMs: 120000 }), 60000)
+  assert.equal(t({ durationMs: "junk" }), 7000)
+  assert.equal(t({ durationMs: 9000, keepUntilActed: true }), 0)
+  assert.equal(t({ durationMs: 9000, isAsk: true }), 0)
+  assert.equal(t({ durationMs: 9000, isAsk: true, keepUntilActed: false }), 0)
+  assert.equal(t({ durationMs: 9000, isMedia: true }), 4000)
+  assert.equal(t({ durationMs: 3000, isMedia: true, keepUntilActed: true }), 3000)
+})
+
+test("keepBannersUntilActed survives policy normalization in general", () => {
+  const pol = Policy.normalizePolicy({ general: { keepBannersUntilActed: true, bannerDurationMs: 15000 } })
+  assert.equal(pol.general.keepBannersUntilActed, true)
+  assert.equal(pol.general.bannerDurationMs, 15000)
+  assert.equal(Policy.defaultPolicy().general.keepBannersUntilActed, undefined)
+})
+
+test("snooze hides entries until due, then wakes them to the front", () => {
+  const now = 1_700_000_000_000
+  const entries = [
+    { key: "a", ts: now - 1000 },
+    { key: "b", ts: now - 2000 },
+    { key: "c", ts: now - 3000 },
+  ]
+  const snoozed = Policy.applySnooze(entries, ["b"], 15, now)
+  assert.equal(snoozed[1].snoozedUntil, now + 15 * 60_000)
+  assert.equal(entries[1].snoozedUntil, undefined, "input is not mutated")
+  assert.deepEqual(Array.from(Policy.activeEntries(snoozed, now)).map((e) => e.key), ["a", "c"])
+  assert.equal(Policy.isSnoozed(snoozed[1], now), true)
+  assert.equal(Policy.nextSnoozeWake(snoozed), now + 15 * 60_000)
+  assert.equal(Policy.nextSnoozeWake(entries), 0)
+
+  const early = Policy.wakeSnoozed(snoozed, now + 60_000)
+  assert.equal(early.woken.length, 0)
+
+  const later = now + 15 * 60_000
+  const res = Policy.wakeSnoozed(snoozed, later)
+  assert.deepEqual(Array.from(res.woken), ["b"])
+  assert.deepEqual(Array.from(res.entries, (e) => e.key), ["b", "a", "c"])
+  assert.equal(res.entries[0].ts, later)
+  assert.equal(res.entries[0].snoozedUntil, 0)
+  assert.equal(Policy.activeEntries(res.entries, later).length, 3)
+  assert.equal(Policy.nextSnoozeWake(res.entries), 0)
+})
+
+test("snooze minutes clamp, labels and history round-trip", () => {
+  assert.equal(Policy.clampSnoozeMinutes(undefined), 15)
+  assert.equal(Policy.clampSnoozeMinutes(0), 1)
+  assert.equal(Policy.clampSnoozeMinutes(5000), 1440)
+  assert.equal(Policy.clampSnoozeMinutes("45"), 45)
+  assert.equal(Policy.formatSnoozeLabel(15, true), "15m")
+  assert.equal(Policy.formatSnoozeLabel(60, true), "1h")
+  assert.equal(Policy.formatSnoozeLabel(90), "1 h 30 min")
+  const rec = Policy.toHistoryRecord({ key: "k", app: "Slack", ts: 1, snoozedUntil: 123456 }, "/tmp/x")
+  assert.equal(rec.snoozedUntil, 123456)
+  assert.equal(Policy.fromHistoryRecord({ key: "k", snoozedUntil: "junk" }, "/tmp/x").snoozedUntil, 0)
+})

@@ -35,6 +35,7 @@ Item {
   property int maxItems: 400
   property bool soundEnabled: true
   property int bannerDurationMs: 7000
+  property bool keepBannersUntilActed: false
   property bool showBody: true
   property bool showMediaThumbnails: true
   readonly property string thumbDir: (Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache") + "/kudos-notifications/thumbs"
@@ -120,7 +121,7 @@ Item {
   }
 
   function writeWorkspaceStateNow() {
-    var summary = Policy.summarizeWorkspaceUnread(entries, lastSeen, policy)
+    var summary = Policy.summarizeWorkspaceUnread(activeEntries, lastSeen, policy)
     ensureStateDirAndWrite(workspaceStatePath, JSON.stringify(summary) + "\n")
   }
 
@@ -173,10 +174,14 @@ Item {
   readonly property var statusSummary: Policy.summarizeStatus(policy, nowTick)
   readonly property bool doNotDisturb: !!(statusSummary && statusSummary.muted)
 
+  // Entries that are not snoozed; everything the user sees reads from this.
+  readonly property var activeEntries: Policy.activeEntries(entries, Date.now())
+  readonly property double nextSnoozeWake: Policy.nextSnoozeWake(entries)
+
   readonly property int unreadCount: {
     var count = 0
-    for (var i = 0; i < entries.length; i++) {
-      if (Number(entries[i].ts || 0) > lastSeen) { if (!entries[i].quiet) count++ }
+    for (var i = 0; i < activeEntries.length; i++) {
+      if (Number(activeEntries[i].ts || 0) > lastSeen) { if (!activeEntries[i].quiet) count++ }
       else break
     }
     return count
@@ -184,8 +189,8 @@ Item {
 
   readonly property int pendingAskCount: {
     var count = 0
-    for (var i = 0; i < entries.length; i++) {
-      var e = entries[i]
+    for (var i = 0; i < activeEntries.length; i++) {
+      var e = activeEntries[i]
       if (!e.isMedia && e.live && (e.hasInlineReply || (Array.isArray(e.actions) && e.actions.length > 0))) count++
     }
     return count
@@ -257,6 +262,15 @@ Item {
       }
       if (changed) service.banners = next
     }
+  }
+
+  // Runs only while something is snoozed, firing when the next snooze is due.
+  Timer {
+    id: snoozeWake
+    running: service.nextSnoozeWake > 0
+    repeat: true
+    interval: Math.max(500, Math.min(60000, service.nextSnoozeWake - Date.now()))
+    onTriggered: service.wakeDueSnoozes()
   }
 
   // ------------------------------------------------------------- Persistence
@@ -648,7 +662,7 @@ Item {
     var decision = Policy.evaluateDelivery(entry, policy, now, soundEnabled, service.currentPage)
     if (decision.showBanner) {
       var isAsk = hasReply || actions.length > 0 || urgency === 2
-      var timeoutMs = entry.isMedia ? Math.min(4000,bannerDurationMs) : isAsk ? 0 : (notification.expireTimeout > 0 ? Math.min(30000, notification.expireTimeout) : bannerDurationMs)
+      var timeoutMs = Policy.bannerTimeoutMs({ isMedia: entry.isMedia, isAsk: isAsk, durationMs: bannerDurationMs, keepUntilActed: keepBannersUntilActed })
       showBanner(key, timeoutMs > 0 ? (now + timeoutMs) : 0)
     }
     if (!entry.quiet && decision.playSound && !isCoalescedUpdate) {
@@ -656,9 +670,44 @@ Item {
     }
   }
 
+  function defaultSnoozeMinutes() {
+    return Policy.clampSnoozeMinutes((policy.general || {}).defaultSnoozeMin)
+  }
+
+  // Hides entries from the banner and the center until the snooze is due.
+  function snoozeEntries(keys, minutes) {
+    var list = (keys || []).filter(function(k) { return !!k })
+    if (!list.length) return
+    var m = minutes === undefined || minutes === null ? defaultSnoozeMinutes() : Policy.clampSnoozeMinutes(minutes)
+    entries = Policy.applySnooze(entries, list, m, Date.now())
+    list.forEach(dismissBanner)
+    saveHistory()
+  }
+
+  function wakeDueSnoozes() {
+    var now = Date.now()
+    var res = Policy.wakeSnoozed(entries, now)
+    if (!res.woken.length) return
+    entries = res.entries
+    nowTick = now
+    saveHistory()
+    for (var i = 0; i < res.woken.length; i++) {
+      var e = entryByKey(res.woken[i])
+      if (!e) continue
+      var decision = Policy.evaluateDelivery(e, policy, now, soundEnabled, service.currentPage)
+      if (decision.showBanner) {
+        var isAsk = !!e.live && (!!e.hasInlineReply || (Array.isArray(e.actions) && e.actions.length > 0) || Number(e.urgency) === 2)
+        var timeoutMs = Policy.bannerTimeoutMs({ isMedia: e.isMedia, isAsk: isAsk, durationMs: bannerDurationMs, keepUntilActed: keepBannersUntilActed })
+        showBanner(e.key, timeoutMs > 0 ? now + timeoutMs : 0)
+      }
+      if (!e.quiet && decision.playSound && i === 0) playSound(Number(e.urgency || 1), Policy.normalizeAppKey(e.desktopEntry, e.app))
+    }
+  }
+
   function holdBanner(key) { banners = banners.map(b => b.key === key ? {key:key, expiresAt:0} : b) }
 
   function showBanner(key, expiresAt) {
+    if (Policy.isSnoozed(entryByKey(key), Date.now())) return
     var next = banners.filter(function(b) { return b.key !== key })
     next.unshift({ key: key, expiresAt: expiresAt })
     if (next.length > 3) next = next.slice(0, 3)
@@ -768,6 +817,8 @@ Item {
     if (target) {
       Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "class:(?i)" + target])
     }
+    // A click counts as acting on it, so a banner kept until acted on goes away.
+    dismissBanner(entry.key)
   }
 
   function clearOne(key) {
@@ -872,7 +923,9 @@ Item {
               isBanner: true
 
               onCardClicked: rootService.focusEntryApp(bannerSlot.entryObj)
-              onClearRequested: rootService.dismissBanner(modelData.key)
+              onClearRequested: rootService.clearOne(modelData.key)
+              onHidePopupRequested: rootService.dismissBanner(modelData.key)
+              onSnoozeRequested: function(minutes) { rootService.snoozeEntries([modelData.key], minutes) }
               onMuteAppRequested: {
                 if (bannerSlot.entryObj) {
                   rootService.setAppMute(
@@ -970,7 +1023,7 @@ Item {
       return service.policy.workspace.showOnSwitcher ? "on" : "off"
     }
     function workspaceState(): string {
-      return JSON.stringify(Policy.summarizeWorkspaceUnread(service.entries, service.lastSeen, service.policy))
+      return JSON.stringify(Policy.summarizeWorkspaceUnread(service.activeEntries, service.lastSeen, service.policy))
     }
     function state(): string {
       return JSON.stringify({
