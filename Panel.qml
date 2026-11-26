@@ -234,27 +234,39 @@ Panel {
     Qt.callLater(function() { cascade(groupRepeater, step) })
   }
 
+  Timer {
+    id: openAnimTimer
+    interval: 32
+    repeat: false
+    onTriggered: {
+      if (!root.opened || root.openAnim === "None") return
+      if (root.openAnim === "Slide" || root.openAnim === "Scale") {
+        contentAnim.restart()
+      }
+      var rep = root.focusedGroupKey ? focusRepeater : groupRepeater
+      root.cascade(rep, root.animStep())
+    }
+  }
+
   function playOpen() {
+    openAnimTimer.stop()
+    contentAnim.stop()
     if (root.openAnim === "None") {
-      contentAnim.stop()
       contentReveal = 1
       cascade(focusedGroupKey ? focusRepeater : groupRepeater, 0)
       return
     }
     if (root.openAnim === "Slide" || root.openAnim === "Scale") {
       contentReveal = 0
-      Qt.callLater(function() { contentAnim.restart() })
     } else {
-      contentAnim.stop()
       contentReveal = 1
     }
     var rep = focusedGroupKey ? focusRepeater : groupRepeater
-    var step = animStep()
     for (var i = 0; i < rep.count; i++) {
       var it = rep.itemAt(i)
       if (it) it.reveal = 0
     }
-    Qt.callLater(function() { cascade(rep, step) })
+    openAnimTimer.restart()
   }
 
   function toggleSearch() {
@@ -293,6 +305,8 @@ Panel {
       if (svc) svc.markSeen()
       playOpen()
     } else {
+      openAnimTimer.stop()
+      contentAnim.stop()
       focusedGroupKey = ""
       settingsOpen = false
       searching = false
