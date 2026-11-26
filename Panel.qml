@@ -91,18 +91,6 @@ Panel {
   property bool settingsOpen: false
   property int settingsTab: 0
 
-  // Opens the center straight on a settings tab: general, profiles or design.
-  ShellIpc {
-    target: "kudos.notifications.settings"
-    function open(tab: string): string {
-      var i = ["general", "profiles", "design"].indexOf(String(tab || "").toLowerCase())
-      root.settingsTab = Math.max(0, i)
-      root.open()
-      root.settingsOpen = true
-      return "ok"
-    }
-    function close(): string { root.close(); return "ok" }
-  }
   // Drives the drawer's group drill-in from scripts and tests: focusGroup takes a
   // group key or an app name ("ghostty"), back returns to the overview.
   ShellIpc {
@@ -652,7 +640,7 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(6)
             RoundBtn { glyph: "\u{f0349}"; label: "Search"; on: root.searching; onHit: root.toggleSearch() }
-            RoundBtn { glyph: "\u{f08bb}"; label: "Settings"; onHit: root.settingsOpen = true }
+            RoundBtn { glyph: "\u{f08bb}"; label: "Settings"; onHit: { root.close(); if (root.svc) root.svc.openSettings("general") } }
           }
         }
 
@@ -727,7 +715,7 @@ Panel {
             spacing: Style.space(5)
             ScopeSeg { compact: true }
             RoundBtn { width: Style.space(28); glyph: "\u{f0349}"; label: "Search"; on: root.searching; onHit: root.toggleSearch() }
-            RoundBtn { width: Style.space(28); glyph: "\u{f08bb}"; label: "Settings"; onHit: root.settingsOpen = true }
+            RoundBtn { width: Style.space(28); glyph: "\u{f08bb}"; label: "Settings"; onHit: { root.close(); if (root.svc) root.svc.openSettings("general") } }
             GhostPill {
               visible: root.entries.length > 0
               pad: Style.space(18)

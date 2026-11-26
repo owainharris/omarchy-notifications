@@ -70,6 +70,57 @@ Item {
   property var entries: []          // newest-first lightweight display records
   property var banners: []          // currently visible toast banner keys (max 3)
   property var policy: Policy.defaultPolicy()
+  property var policyUndoStack: []
+  readonly property bool canUndoPolicy: policyUndoStack.length > 0
+  property bool settingsWindowOpen: false
+  property string settingsPane: "general"
+
+  function normalizeSettingsPane(tab) {
+    var s = String(tab || "general").trim().toLowerCase()
+    if (s === "focus" || s === "workspaces" || s === "profiles") return "focus"
+    if (s === "apps" || s === "rules") return "apps"
+    if (s === "appearance" || s === "design" || s === "layout") return "appearance"
+    if (s === "shortcuts" || s === "keys") return "shortcuts"
+    return "general"
+  }
+
+  function openSettings(tab) {
+    settingsPane = normalizeSettingsPane(tab)
+    settingsWindowOpen = true
+  }
+
+  function closeSettings() {
+    settingsWindowOpen = false
+  }
+
+  function pushPolicyUndo() {
+    var snap = JSON.parse(JSON.stringify(policy))
+    var stack = policyUndoStack.slice(-19)
+    stack.push(snap)
+    policyUndoStack = stack
+  }
+
+  function undoPolicy() {
+    if (!policyUndoStack || policyUndoStack.length === 0) return false
+    var stack = policyUndoStack.slice()
+    var prev = stack.pop()
+    policyUndoStack = stack
+    policy = Policy.normalizePolicy(prev)
+    nowTick = Date.now()
+    savePolicy()
+    syncWorkspaceState()
+    return true
+  }
+
+  function sendTestAlert() {
+    Quickshell.execDetached([
+      "notify-send",
+      "-a", "Notifications",
+      "-u", "normal",
+      "Test alert",
+      "Popups, sound, workspace badges, and theme preview are active."
+    ])
+  }
   property double lastSeen: 0
   property double nowTick: Date.now()
   property int keySeed: 0
@@ -369,6 +420,7 @@ Item {
   }
 
   function setShortcut(kind, combo) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     if (kind === "muteAll" || kind === "muteWorkspace") {
       next.shortcuts[kind] = Policy.normalizeShortcut(combo)
@@ -504,6 +556,7 @@ Item {
   }
 
   function toggleProfile(profileId) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     for (var i = 0; i < next.profiles.length; i++) {
       if (next.profiles[i].id === profileId) {
@@ -517,12 +570,14 @@ Item {
   }
 
   function commitProfile(id, replacement) {
+    pushPolicyUndo()
     policy = Policy.changeProfile(policy, id, replacement)
     nowTick = Date.now()
     savePolicy()
   }
   function upsertProfile(p) { commitProfile(p.id, p) }
   function put(section, patch) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next[section] = Object.assign({}, next[section], patch)
     policy = Policy.normalizePolicy(next)
@@ -1099,6 +1154,27 @@ Item {
         dnd: service.doNotDisturb,
         status: service.statusSummary
       })
+    }
+  }
+
+  // Standalone Settings Window (one shared FloatingWindow across all monitors)
+  Loader {
+    id: settingsWindowLoader
+    active: service.settingsWindowOpen
+    sourceComponent: SettingsWindow {
+      service: rootService
+    }
+  }
+
+  ShellIpc {
+    target: "kudos.notifications.settings"
+    function open(tab: string): string {
+      service.openSettings(tab)
+      return "ok"
+    }
+    function close(): string {
+      service.closeSettings()
+      return "ok"
     }
   }
 
