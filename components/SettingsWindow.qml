@@ -55,11 +55,20 @@ FloatingWindow {
   property var draft: null
   property var hookDraft: null
   property string hookSecretInput: ""
+  property bool hookHasSecret: false
   property string hookMapTarget: "summary"
   property var hookSample: null
   property int captureCountdown: 0
   property bool pickingColor: false
   property string testAlertNotice: ""
+
+  readonly property string liveHookToken: {
+    if (!hookDraft) return ""
+    for (var i = 0; i < webhookItems.length; i++) {
+      if (String(webhookItems[i].id) === String(hookDraft.id)) return String(webhookItems[i].token || "")
+    }
+    return String(hookDraft.token || "")
+  }
 
   Component.onCompleted: {
     if (activePane === "webhooks" && service) service.refreshWebhookStatus()
@@ -73,13 +82,16 @@ FloatingWindow {
     onTriggered: {
       win.captureCountdown = Math.max(0, win.captureCountdown - 1)
       if (win.service && win.hookDraft && win.hookDraft.id) {
-        var s = win.service.readWebhookSample(win.hookDraft.id)
-        if (s && s.receivedAt && (!win.hookSample || s.receivedAt !== win.hookSample.receivedAt)) {
-          win.hookSample = s
-          win.captureCountdown = 0
-          win.testAlertNotice = "Sample captured (" + (s.fields ? s.fields.length : 0) + " fields)"
-          noticeTimer.restart()
-        }
+        var targetId = win.hookDraft.id
+        win.service.readWebhookSampleAsync(targetId, function(s) {
+          if (!win.hookDraft || win.hookDraft.id !== targetId) return
+          if (s && s.capturedAt && (!win.hookSample || s.capturedAt !== win.hookSample.capturedAt)) {
+            win.hookSample = s
+            win.captureCountdown = 0
+            win.testAlertNotice = "Sample captured (" + (s.fields ? s.fields.length : 0) + " fields)"
+            noticeTimer.restart()
+          }
+        })
       }
     }
   }
@@ -143,9 +155,28 @@ FloatingWindow {
       filterValue: String(f0.value || "")
     }
     hookSecretInput = ""
+    hookHasSecret = false
     hookMapTarget = "summary"
     captureCountdown = 0
-    hookSample = service ? service.readWebhookSample(hookDraft.id) : null
+    hookSample = null
+    if (service && hookDraft.id) {
+      var hid = hookDraft.id
+      service.readWebhookSampleAsync(hid, function(s) { if (win.hookDraft && win.hookDraft.id === hid) win.hookSample = s })
+      service.hasWebhookSecret(hid, function(has) { if (win.hookDraft && win.hookDraft.id === hid) win.hookHasSecret = !!has })
+    }
+    scrollToWebhookEditor()
+  }
+
+  function scrollToWebhookEditor() {
+    Qt.callLater(function() {
+      if (webhookEditorCard && webhookEditorCard.visible) {
+        contentFlick.contentY = Math.max(0, contentFlick.contentHeight - contentFlick.height)
+      }
+    })
+  }
+
+  function shellSingleQuote(s) {
+    return "'" + String(s || "").replace(/'/g, "'\\''") + "'"
   }
 
   function insertSampleField(pathStr) {
@@ -191,6 +222,7 @@ FloatingWindow {
     historyIdx = historyIdx - 1
     activePane = paneHistory[historyIdx]
     if (service && service.settingsPane !== activePane) service.settingsPane = activePane
+    if (activePane === "webhooks" && service) service.refreshWebhookStatus()
     contentFlick.contentY = 0
   }
 
@@ -199,6 +231,7 @@ FloatingWindow {
     historyIdx = historyIdx + 1
     activePane = paneHistory[historyIdx]
     if (service && service.settingsPane !== activePane) service.settingsPane = activePane
+    if (activePane === "webhooks" && service) service.refreshWebhookStatus()
     contentFlick.contentY = 0
   }
 
@@ -605,6 +638,7 @@ FloatingWindow {
     property string placeholder: ""
     property color textColor: win.ink
     property bool interactive: true
+    property int echoMode: TextInput.Normal
     signal committed(string value)
     signal edited(string value)
     height: Style.space(28)
@@ -621,6 +655,7 @@ FloatingWindow {
       anchors.rightMargin: Style.space(9)
       verticalAlignment: TextInput.AlignVCenter
       enabled: bi.interactive
+      echoMode: bi.echoMode
       clip: true
       selectByMouse: true
       color: bi.textColor
@@ -1095,7 +1130,7 @@ FloatingWindow {
               Text {
                 anchors.right: parent.right; anchors.rightMargin: Style.space(14); y: Style.space(10)
                 textFormat: Text.PlainText
-                text: "Ctrl+1..5 switches panes"
+                text: "Ctrl+1..6 switches panes"
                 color: win.dim
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
@@ -1891,6 +1926,7 @@ FloatingWindow {
 
             // Hero Listener & Network Status Stage
             Rectangle {
+              visible: win.searchQuery.trim().length === 0
               width: parent.width
               height: hookStageCol.implicitHeight + Style.space(24)
               radius: Style.space(6)
@@ -1968,11 +2004,17 @@ FloatingWindow {
                       visible: String(win.webhookStatus.tailscaleHost || "").length > 0
                       label: "Use Tailscale URL"
                       accentTone: true
-                      onClicked: if (win.service) win.service.put("webhooks", { baseUrl: "https://" + win.webhookStatus.tailscaleHost })
+                      onClicked: {
+                        if (!win.service) return
+                        var tsUrl = (win.webhookStatus.suggestedBaseUrl && String(win.webhookStatus.suggestedBaseUrl).indexOf("https://") === 0)
+                          ? String(win.webhookStatus.suggestedBaseUrl)
+                          : ("https://" + win.webhookStatus.tailscaleHost)
+                        win.service.setWebhookBaseUrl(tsUrl)
+                      }
                     }
                     ActionBtn {
                       label: "Use Localhost"
-                      onClicked: if (win.service) win.service.put("webhooks", { baseUrl: "" })
+                      onClicked: if (win.service) win.service.setWebhookBaseUrl("")
                     }
                   }
                 }
@@ -2006,7 +2048,7 @@ FloatingWindow {
                 boundText: String(win.webhooksCfg.baseUrl || "")
                 placeholder: win.effectiveWebhookBaseUrl()
                 textColor: win.accent
-                onCommitted: function(v) { if (win.service) win.service.put("webhooks", { baseUrl: v.trim().replace(/\/+$/, "") }) }
+                onCommitted: function(v) { if (win.service) win.service.setWebhookBaseUrl(v) }
               }
             }
 
@@ -2028,6 +2070,7 @@ FloatingWindow {
                 required property var modelData
                 required property int index
                 readonly property bool isEditing: !!(win.hookDraft && win.hookDraft.id === String(modelData.id))
+                visible: win.matchesSearch(String(modelData.name || "") + " " + String(modelData.authMode || "") + " webhook")
                 width: parent.width
                 height: Style.space(56)
                 radius: Style.space(6)
@@ -2123,14 +2166,14 @@ FloatingWindow {
                         Text {
                           anchors.fill: parent; anchors.leftMargin: Style.space(8); anchors.rightMargin: Style.space(8)
                           verticalAlignment: Text.AlignVCenter; elide: Text.ElideMiddle; textFormat: Text.PlainText
-                          text: win.hookDraft ? win.webhookFullUrl(win.hookDraft.token) : ""
+                          text: win.hookDraft ? win.webhookFullUrl(win.liveHookToken) : ""
                           color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption
                         }
                       }
                       ActionBtn {
                         label: "Copy"
                         onClicked: {
-                          if (win.service && win.hookDraft) win.service.copyText(win.webhookFullUrl(win.hookDraft.token))
+                          if (win.service && win.hookDraft) win.service.copyText(win.webhookFullUrl(win.liveHookToken))
                           win.testAlertNotice = "Webhook URL copied"
                           noticeTimer.restart()
                         }
@@ -2205,13 +2248,33 @@ FloatingWindow {
                   Column {
                     width: (win.hookDraft && win.hookDraft.authMode === "hmac") ? (parent.width * 0.42 - Style.space(20)) : (parent.width * 0.62 - Style.space(10))
                     spacing: Style.space(4)
-                    Text { text: "Secret (stored 0600, leave blank to keep)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                    BoundInput {
-                      width: parent.width
-                      boundText: win.hookSecretInput
-                      placeholder: "Enter new secret..."
-                      onEdited: function(v) { win.hookSecretInput = v }
-                      onCommitted: function(v) { win.hookSecretInput = v }
+                    Text {
+                      text: win.hookHasSecret ? "Secret (set · stored 0600)" : "Secret (required for auth · stored 0600)"
+                      color: (!win.hookHasSecret && win.hookSecretInput.length === 0) ? win.warnTone : win.muted
+                      font.family: Style.font.family; font.pixelSize: Style.font.caption
+                    }
+                    Row {
+                      width: parent.width; spacing: Style.space(6)
+                      BoundInput {
+                        width: win.hookHasSecret ? (parent.width - Style.space(66)) : parent.width
+                        boundText: win.hookSecretInput
+                        echoMode: TextInput.Password
+                        placeholder: win.hookHasSecret ? "•••••••• (leave blank to keep)" : "Enter secret..."
+                        onEdited: function(v) { win.hookSecretInput = v }
+                        onCommitted: function(v) { win.hookSecretInput = v }
+                      }
+                      ActionBtn {
+                        visible: win.hookHasSecret
+                        label: "Clear"
+                        dangerTone: true
+                        onClicked: {
+                          if (win.service && win.hookDraft) {
+                            win.service.setWebhookSecret(win.hookDraft.id, "")
+                            win.hookHasSecret = false
+                            win.hookSecretInput = ""
+                          }
+                        }
+                      }
                     }
                   }
                 }
@@ -2247,8 +2310,16 @@ FloatingWindow {
                       label: "Copy curl"
                       onClicked: {
                         if (win.service && win.hookDraft) {
-                          var url = win.webhookFullUrl(win.hookDraft.token)
-                          win.service.copyText("curl -X POST -H 'Content-Type: application/json' -d '{\"title\":\"Deploy finished\",\"message\":\"v1.5 live\"}' '" + url + "'")
+                          var url = win.webhookFullUrl(win.liveHookToken)
+                          var authFlag = ""
+                          if (win.hookDraft.authMode === "header") {
+                            authFlag = " -H " + win.shellSingleQuote(String(win.hookDraft.authHeader || "X-Webhook-Key") + ": <YOUR_SECRET>")
+                          } else if (win.hookDraft.authMode === "hmac") {
+                            authFlag = " -H " + win.shellSingleQuote(String(win.hookDraft.hmacHeader || "X-Hub-Signature-256") + ": " + String(win.hookDraft.hmacPrefix || "sha256=") + "<HMAC_HEX>")
+                          }
+                          var cmd = "curl -X POST -H 'Content-Type: application/json'" + authFlag
+                            + " -d '{\"title\":\"Deploy finished\",\"message\":\"v1.5 live\"}' " + win.shellSingleQuote(url)
+                          win.service.copyText(cmd)
                           win.testAlertNotice = "Test curl command copied"
                           noticeTimer.restart()
                         }
@@ -2352,6 +2423,26 @@ FloatingWindow {
                   }
                   Column {
                     width: parent.colW; spacing: Style.space(3)
+                    Text { text: "Group key template (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    BoundInput {
+                      width: parent.width; placeholder: "{{body.repository.name}}"
+                      boundText: win.hookDraft ? String(win.hookDraft.mapping.groupKey || "") : ""
+                      onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.groupKey = v }
+                      onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.groupKey = v }
+                    }
+                  }
+                  Column {
+                    width: parent.colW; spacing: Style.space(3)
+                    Text { text: "Icon name (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    BoundInput {
+                      width: parent.width; placeholder: "dialog-information"
+                      boundText: win.hookDraft ? String(win.hookDraft.mapping.icon || "") : ""
+                      onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.icon = v }
+                      onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.icon = v }
+                    }
+                  }
+                  Column {
+                    width: parent.colW; spacing: Style.space(3)
                     Text { text: "Urgency"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     SegControl {
                       options: ["low", "normal", "critical"]
@@ -2448,7 +2539,6 @@ FloatingWindow {
                           win.service.upsertWebhook({
                             id: win.hookDraft.id,
                             name: String(win.hookDraft.name || "Webhook").trim() || "Webhook",
-                            token: win.hookDraft.token,
                             enabled: win.hookDraft.enabled,
                             authMode: win.hookDraft.authMode,
                             authHeader: win.hookDraft.authHeader,
@@ -2459,11 +2549,13 @@ FloatingWindow {
                           })
                           if (win.hookSecretInput.length > 0) {
                             win.service.setWebhookSecret(win.hookDraft.id, win.hookSecretInput)
+                            win.hookSecretInput = ""
                           }
                           win.testAlertNotice = "Webhook saved"
                           noticeTimer.restart()
                         }
                         win.hookDraft = null
+                        win.hookSecretInput = ""
                         win.captureCountdown = 0
                       }
                     }

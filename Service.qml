@@ -151,28 +151,50 @@ Item {
     return next
   }
   property string webhookError: ""
-  readonly property string webhookCtl: Qt.resolvedUrl("bin/webhook-ctl").toString().replace(/^file:\/\//, "")
+  readonly property string webhookCtl: decodeURIComponent(Qt.resolvedUrl("bin/webhook-ctl").toString().replace(/^file:\/\//, ""))
   property var webhookJobs: []
   property var webhookJob: null
+  property bool webhookExited: false
+  property bool webhookStdoutDone: false
+  property int webhookExitCode: 0
+
+  function finishWebhookJobIfReady() {
+    if (!webhookJob || !webhookExited || !webhookStdoutDone) return
+    var job = webhookJob
+    var code = webhookExitCode
+    var result = null
+    try { result = JSON.parse(webhookOutput.text) } catch (e) {}
+    if (code !== 0) service.webhookError = "Webhook " + job.args[0] + " failed"
+    webhookJob = null
+    webhookExited = false
+    webhookStdoutDone = false
+    if (job.done) job.done(code === 0, result)
+    Qt.callLater(service.nextWebhookJob)
+  }
 
   Process {
     id: webhookControl
-    stdout: StdioCollector { id: webhookOutput; waitForEnd: true }
+    stdout: StdioCollector {
+      id: webhookOutput
+      waitForEnd: true
+      onStreamFinished: {
+        service.webhookStdoutDone = true
+        service.finishWebhookJobIfReady()
+      }
+    }
     onStarted: {
-      if (stdinEnabled) {
+      service.webhookExited = false
+      service.webhookStdoutDone = false
+      if (stdinEnabled && service.webhookJob) {
         write(service.webhookJob.input)
         service.webhookJob.input = ""
         stdinEnabled = false
       }
     }
     onExited: function(code) {
-      var job = service.webhookJob
-      var result = null
-      try { result = JSON.parse(webhookOutput.text) } catch (e) {}
-      if (code !== 0) service.webhookError = "Webhook " + job.args[0] + " failed"
-      if (job.done) job.done(code === 0, result)
-      service.webhookJob = null
-      Qt.callLater(service.nextWebhookJob)
+      service.webhookExitCode = code
+      service.webhookExited = true
+      service.finishWebhookJobIfReady()
     }
   }
   function webhookCommand(args, input, done) {
@@ -182,12 +204,35 @@ Item {
   function nextWebhookJob() {
     if (webhookJob || !webhookJobs.length) return
     webhookJob = webhookJobs.shift()
+    webhookExited = false
+    webhookStdoutDone = false
     webhookControl.command = [webhookCtl].concat(webhookJob.args)
     webhookControl.stdinEnabled = webhookJob.input !== undefined
     webhookControl.running = true
   }
   function refreshWebhookStatus() {
     webhookCommand(["status"], undefined, function(ok, result) { if (ok && result) webhookStatus = result })
+  }
+  function setWebhookBaseUrl(rawUrl) {
+    var trimmed = String(rawUrl || "").trim().replace(/\/+$/, "")
+    if (trimmed && (!/^https?:\/\/[^\s'"\\]+$/i.test(trimmed))) {
+      webhookError = "Base URL must start with http:// or https:// with no spaces or quotes"
+      return false
+    }
+    webhookError = ""
+    var next = Policy.normalizePolicy(policy)
+    next.webhooks.baseUrl = trimmed
+    policy = next
+    savePolicy()
+    return true
+  }
+  function readWebhookSampleAsync(id, cb) {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(id || ""))) { if (cb) cb(null); return }
+    webhookCommand(["sample", id], undefined, function(ok, result) { if (cb) cb(ok ? result : null) })
+  }
+  function hasWebhookSecret(id, cb) {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(id || ""))) { if (cb) cb(false); return }
+    webhookCommand(["secret-has", id], undefined, function(ok, result) { if (cb) cb(ok && result === true) })
   }
   function setWebhooksEnabled(on) {
     webhookError = ""

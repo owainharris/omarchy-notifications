@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -88,7 +89,9 @@ def main():
         if not 1 <= args.port <= 65535:
             parser.error("invalid port")
         executable = Path(__file__).resolve().with_name("kudos-notify-webhook")
-        write(units/service, f'[Unit]\nDescription=Notification webhook handler\nRequires={socket}\nAfter={socket}\n[Service]\nExecStart="{executable}"\nNoNewPrivileges=true\nUMask=0077\n')
+        node_bin = shutil.which("node")
+        exec_start = f'"{node_bin}" "{executable}"' if node_bin else f'"{executable}"'
+        write(units/service, f'[Unit]\nDescription=Notification webhook handler\nRequires={socket}\nAfter={socket}\n[Service]\nExecStart={exec_start}\nNoNewPrivileges=true\nUMask=0077\n')
         write(units/socket, f"[Unit]\nDescription=Loopback notification webhooks\n[Socket]\nListenStream=127.0.0.1:{args.port}\n[Install]\nWantedBy=sockets.target\n")
         systemctl("daemon-reload")
         systemctl("stop", socket, service)

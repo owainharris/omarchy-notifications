@@ -12,11 +12,15 @@ const engine = require('../lib/WebhookEngine')
 const state = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'kudos-notifications')
 const bodyLimit = 65536
 const globalLimit = engine.rateLimiter(120, 60000)
+const unauthLimit = engine.rateLimiter(60, 60000)
 const hookLimit = engine.rateLimiter(20, 60000)
 
-function read(file, fallback) {
+function read(file, fallback, strict = false) {
   try { return JSON.parse(fs.readFileSync(path.join(state, file), 'utf8')) }
-  catch (error) { if (error.code === 'ENOENT') return fallback; throw error }
+  catch (error) {
+    if (error.code === 'ENOENT' || (!strict && error instanceof SyntaxError)) return fallback
+    throw error
+  }
 }
 function write(file, value) {
   const dest = path.join(state, file)
@@ -26,6 +30,7 @@ function write(file, value) {
   fs.renameSync(tmp, dest)
 }
 function respond(res, status, payload = {}) {
+  if (res.headersSent || res.writableEnded) return
   res.writeHead(status, {'Content-Type': 'application/json', Connection: 'close'})
   res.end(JSON.stringify(payload))
 }
@@ -42,22 +47,27 @@ async function dispatch(item, ctx) {
   await execFile(path.join(__dirname, 'omarchy-notify'), args, {timeout: 6000})
 }
 async function handle(req, res) {
-  if (!globalLimit('all')) return respond(res, 429)
   if (req.method !== 'POST') return respond(res, 405)
   const match = /^\/hooks\/([A-Za-z0-9_-]+)(?:\?([^#]*))?$/.exec(req.url)
-  if (!match) return respond(res, 404)
-  const config = normalizePolicy(read('policy.json', {})).webhooks
+  if (!match) {
+    if (!unauthLimit('unauth')) return respond(res, 429)
+    return respond(res, 404)
+  }
+  const config = normalizePolicy(read('policy.json', {}, true)).webhooks
   let item
   for (const candidate of config.items)
     if (engine.equal(match[1], candidate.token) && candidate.enabled) item = candidate
-  if (!config.enabled || !item) return respond(res, 404)
-  if (!hookLimit(item.id)) return respond(res, 429)
+  if (!config.enabled || !item) {
+    if (!unauthLimit('unauth')) return respond(res, 429)
+    return respond(res, 404)
+  }
+  if (!globalLimit('all') || !hookLimit(item.id)) return respond(res, 429)
   if (Number(req.headers['content-length']) > bodyLimit) return respond(res, 413)
   const chunks = []
   let size = 0
   for await (const chunk of req.iterator({destroyOnReturn: false})) {
     size += chunk.length
-    if (size > bodyLimit) return respond(res, 413)
+    if (size > bodyLimit) { respond(res, 413); res.once('finish', () => req.destroy()); return }
     chunks.push(chunk)
   }
   const bytes = Buffer.concat(chunks)
@@ -94,10 +104,11 @@ let idle
 function resetIdle() {
   if (!activated) return
   clearTimeout(idle)
-  idle = setTimeout(() => server.close(), 60000)
+  idle = setTimeout(() => { server.close(); server.closeIdleConnections?.() }, 60000)
 }
 const server = http.createServer({requestTimeout: 10000, headersTimeout: 10000, connectionsCheckingInterval: 1000}, (req, res) => {
   resetIdle()
+  res.on('finish', resetIdle)
   handle(req, res).catch(() => respond(res, 500))
 })
 server.setTimeout(10000)
