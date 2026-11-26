@@ -22,6 +22,9 @@ A decision from an active WatchOut plugin that takes precedence over a WatchOut 
 **Plugin priority**  
 The user-editable order WatchOut uses when multiple active plugins override the same behavior.
 
+**Plugin UI contribution**  
+A card, button, panel, or settings field a plugin supplies for WatchOut to render.
+
 ## Relationships
 
 - Installing a **Plugin package** creates a **WatchOut plugin**.
@@ -29,6 +32,7 @@ The user-editable order WatchOut uses when multiple active plugins override the 
 - WatchOut settings communicate that trust before installation.
 - Active plugins may apply **Plugin overrides** by default. For example, an override can show a banner that a WatchOut Focus setting would otherwise silence.
 - For each overridable behavior, the first active plugin in **Plugin priority** that supplies a decision wins. New plugins start at the bottom.
+- In the first release, a **WatchOut plugin** extends the WatchOut interface through **Plugin UI contributions**, which WatchOut renders and tracks.
 - Removing a **WatchOut plugin** deletes its installed package and private data and removes every **Tracked contribution** it owns.
 - WatchOut reports that changes made directly outside its API may remain after removal.
 
