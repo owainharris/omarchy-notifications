@@ -8,9 +8,11 @@ import "../lib/Policy.js" as Policy
 import "../lib/Brand.js" as Brand
 
 // Standalone Omarchy-native Settings Window for WatchOut (plugin id kudos.notifications).
-// Non-overlapping panes (General, Focus & Workspaces, Apps & Rules, Webhooks,
-// Actions, Appearance, Shortcuts) with live previews, flat hairline rows,
-// search, undo stack, Test Alert, and keyboard-first navigation.
+// Seven panes (General, Focus & Workspaces, Apps & Rules, Webhooks, Actions,
+// Appearance, Shortcuts) built from one system: a Section header above an
+// elevated card of hairline-divided rows, with inline editors in their own
+// card under the list they edit. Search, undo, Test Alert, and keyboard-first
+// navigation work across all of them.
 FloatingWindow {
   id: win
   required property var service
@@ -38,7 +40,6 @@ FloatingWindow {
   readonly property var webhookItems: webhooksCfg.items && webhooksCfg.items.length !== undefined ? webhooksCfg.items : []
   readonly property var webhookStatus: service && service.webhookStatus ? service.webhookStatus : ({ enabled: false, socketActive: false, serviceActive: false, port: 8787, tailscaleHost: "", funnelActive: false, funnelUrl: "", suggestedBaseUrl: "http://127.0.0.1:8787" })
   readonly property bool funnelOn: !!webhookStatus.funnelActive
-  readonly property bool addressPublic: /^https:\/\//.test(effectiveWebhookBaseUrl())
   readonly property bool funnelErrorShown: !!(service && service.funnelError)
   readonly property string funnelSubtitle: {
     var st = webhookStatus
@@ -58,7 +59,7 @@ FloatingWindow {
     { id: "apps",       group: 0, glyph: "\u{f003b}", title: "Apps & Rules",       subtitle: "Per-app mute, stacking vs coalescing, and Focus allowlist", keywords: "apps rules mute coalesce stack allow focus break through" },
     { id: "webhooks",   group: 0, glyph: "\u{f0628}", title: "Webhooks",           subtitle: "Turn requests from other services into notifications, privately or through Tailscale Funnel", keywords: "webhooks http listener tailscale funnel auth header hmac secret capture sample mapping template filter" },
     { id: "actions",    group: 0, glyph: "\u{f140c}", title: strings.t("actions.pane.title"), subtitle: strings.t("actions.pane.subtitle"), keywords: "actions automation rules run auto trigger match regex script ai agent approve clipboard copy forward webhook cooldown rate limit" },
-    { id: "appearance", group: 1, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Theme surface, drawer chrome, motion style, and card geometry", keywords: "theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none padding radius gap group border thickness reset" },
+    { id: "appearance", group: 1, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Bar icon, theme, drawer, motion, and card geometry", keywords: "bar icon bell eye radar mark theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none padding radius gap group border thickness reset" },
     { id: "shortcuts",  group: 1, glyph: "\u{f030c}", title: "Shortcuts",          subtitle: "Global Hyprland keybindings and active profile hotkeys", keywords: "shortcuts hotkeys keybindings hyprland mute all workspace profile" }
   ]
 
@@ -349,13 +350,7 @@ FloatingWindow {
     scrollToWebhookEditor()
   }
 
-  function scrollToWebhookEditor() {
-    Qt.callLater(function() {
-      if (webhookEditorCard && webhookEditorCard.visible) {
-        contentFlick.contentY = Math.max(0, contentFlick.contentHeight - contentFlick.height)
-      }
-    })
-  }
+  function scrollToWebhookEditor() { scrollToItem(webhookEditorCard) }
 
   function shellSingleQuote(s) {
     return "'" + String(s || "").replace(/'/g, "'\\''") + "'"
@@ -508,11 +503,7 @@ FloatingWindow {
     actSampleKey = actRecentSamples.length > 0 ? String(actRecentSamples[0].key) : ""
     if (service) service.listActionScripts()
     if (actSkills.length === 0 && !actSkillProbe.running) actSkillProbe.running = true
-    Qt.callLater(function() {
-      if (actionEditorCard && actionEditorCard.visible) {
-        contentFlick.contentY = Math.max(0, Math.min(actionEditorCard.y + mainCol.y + actionsPaneCol.y - Style.space(12), contentFlick.contentHeight - contentFlick.height))
-      }
-    })
+    scrollToItem(actionEditorCard)
   }
 
   function newActionRule() {
@@ -721,8 +712,23 @@ FloatingWindow {
     return type === "script" ? "\u{f0bc3}" : type === "webhook-forward" ? "\u{f062f}" : type === "clipboard" ? "\u{f0a38}" : "\u{f0674}"
   }
 
-  // One line: trigger · when → do.
-  function describeActionRule(r) {
+  // Starter rules offered when there are none yet. They open as an unsaved draft.
+  function startActionTemplate(kind) {
+    var id = "action-" + Date.now()
+    if (kind === "script") {
+      // Draft only: until the example is installed (the editor offers that button),
+      // no script is picked, so Save asks for one.
+      openActionDraft(actionDraftFrom({ id: id, name: strings.t("actions.templates.scriptName"), match: {},
+        action: { type: "script", root: "user", name: hasUserScript("word-count") ? "word-count" : "" } }, true))
+      return
+    }
+    openActionDraft(actionDraftFrom({ id: id, name: strings.t("actions.templates.aiFailedName"),
+      match: { text: { field: "text", mode: "contains", value: "failed" } },
+      action: { type: "default-ai", template: strings.t("actions.default.aiTemplate") } }, true))
+  }
+
+  // What a rule watches: source, urgency, text and filter count.
+  function actWhenText(r) {
     var m = r.match || {}
     var when = strings.t("actions.when.any")
     if (m.source === "desktop") when = strings.t("actions.source.desktop")
@@ -739,7 +745,12 @@ FloatingWindow {
     var t = m.text || {}
     if (t.value) when += " · " + (t.mode === "regex" ? "/" + t.value + "/" : "“" + t.value + "”")
     if (m.filters && m.filters.length) when += " · " + strings.tn("actions.filterCount", m.filters.length).arg(Commons.I18n.formatNumber(m.filters.length))
-    return (r.autoRun ? strings.t("actions.trigger.auto") : strings.t("actions.trigger.manual")) + "  ·  " + when + "  →  " + actTypeLabel(r.action ? r.action.type : "")
+    return when
+  }
+
+  // One line: trigger · when → do.
+  function describeActionRule(r) {
+    return (r.autoRun ? strings.t("actions.trigger.auto") : strings.t("actions.trigger.manual")) + "  ·  " + actWhenText(r) + "  →  " + actTypeLabel(r.action ? r.action.type : "")
   }
 
   function hasUserScript(name) {
@@ -771,6 +782,68 @@ FloatingWindow {
   readonly property color hairline: Util.alpha(ink, 0.09)
   readonly property color edge: Util.alpha(ink, 0.14)
   readonly property color knobColor: lightSurface ? surface : ink
+  // Card system shared by every pane.
+  readonly property int cardRadius: Style.space(10)
+  readonly property int cardPad: Style.space(16)
+  readonly property color cardLine: Util.alpha(ink, lightSurface ? 0.13 : 0.10)
+  readonly property bool searching: searchQuery.trim().length > 0
+
+  // Bar icon family (policy.design.barIcon) and the colours the bar draws it in.
+  readonly property string barIconFamily: Brand.iconFamily(d.barIcon)
+  readonly property var barPreviewColors: Brand.barIconColors({ ink: String(ink), background: String(stageBg), accent: String(accent) })
+
+  // Clock for the Focus timeline needle, ticking only while that pane is open.
+  property double nowStamp: Date.now()
+  Timer {
+    interval: 60000
+    repeat: true
+    running: win.visible && win.activePane === "focus"
+    triggeredOnStart: true
+    onTriggered: win.nowStamp = Date.now()
+  }
+
+  function profileTone(i) {
+    var tones = [altTone, accent, okTone, warnTone]
+    return tones[Math.abs(Math.floor(Number(i) || 0)) % tones.length]
+  }
+
+  function daysLabel(days) {
+    var list = days && days.length !== undefined ? Array.from(days).map(Number).filter(function(n) { return n >= 0 && n <= 6 }) : []
+    list.sort(function(a, b) { return a - b })
+    var key = list.join(",")
+    if (list.length === 0) return "No days"
+    if (list.length === 7) return "Every day"
+    if (key === "1,2,3,4,5") return "Weekdays"
+    if (key === "0,6") return "Weekends"
+    var names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    return list.map(function(n) { return names[n] }).join(" ")
+  }
+
+  // Scrolls an inline editor into view once the layout has settled.
+  function scrollToItem(item) {
+    Qt.callLater(function() {
+      if (!item || !item.visible) return
+      var y = item.mapToItem(mainCol, 0, 0).y + mainCol.y - Style.space(12)
+      contentFlick.contentY = Math.max(0, Math.min(y, contentFlick.contentHeight - contentFlick.height))
+    })
+  }
+
+  // Webhooks › Advanced address: closed by default, open when a custom base
+  // URL is set or a search matches its fields; the user's own open/close wins.
+  property var hookAdvancedChoice: null
+  readonly property string hookAdvancedSearch: "custom base url address funnel reset automatic check again"
+  readonly property bool hookAdvancedOpen: hookAdvancedChoice !== null ? !!hookAdvancedChoice
+    : (String(webhooksCfg.baseUrl || "").length > 0 || (searching && matchesSearch(hookAdvancedSearch)))
+  readonly property string hookAddressSummary: {
+    var custom = String(webhooksCfg.baseUrl || "").trim()
+    if (!custom) return "Automatic · " + effectiveWebhookBaseUrl()
+    if (funnelOn && webhookStatus.funnelUrl && custom.replace(/\/+$/, "") !== String(webhookStatus.funnelUrl).replace(/\/+$/, ""))
+      return "Custom, not your Funnel address · " + custom
+    return "Custom · " + custom
+  }
+
+  // Actions › rate limits stay folded until asked for.
+  property bool actLimitsOpen: false
 
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : ms }
 
@@ -826,14 +899,7 @@ FloatingWindow {
     }
     scrollToProfileEditor()
   }
-  function scrollToProfileEditor() {
-    Qt.callLater(function() {
-      if (profileEditorCard && profileEditorCard.visible) {
-        var targetY = Math.max(0, contentFlick.contentHeight - contentFlick.height)
-        contentFlick.contentY = targetY
-      }
-    })
-  }
+  function scrollToProfileEditor() { scrollToItem(profileEditorCard) }
 
   readonly property bool draftTimeValid: {
     if (!draft) return false
@@ -880,17 +946,6 @@ FloatingWindow {
   }
 
   // ------------------------------------------------------------------ reusable controls
-  component Kicker: Text {
-    textFormat: Text.PlainText
-    color: win.muted
-    font.family: Style.font.family
-    font.pixelSize: Style.font.caption
-    font.weight: Font.DemiBold
-    font.letterSpacing: 1.1
-    topPadding: Style.space(18)
-    bottomPadding: Style.space(8)
-  }
-
   component RectSwitch: Rectangle {
     id: sw
     property bool checked: false
@@ -1030,117 +1085,6 @@ FloatingWindow {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: ab.clicked()
-    }
-  }
-
-  component FlatRow: Item {
-    id: fr
-    property string title: ""
-    property string subtitle: ""
-    property bool topRule: true
-    property bool dimmed: false
-    default property alias control: ctrlSlot.data
-    width: parent ? parent.width : 0
-    height: Math.max(Style.space(54), Math.max(textCol.implicitHeight, ctrlSlot.implicitHeight) + Style.space(18))
-    visible: win.matchesSearch(title + " " + subtitle)
-    Rectangle {
-      visible: fr.topRule
-      anchors.top: parent.top
-      width: parent.width
-      height: 1
-      color: win.hairline
-    }
-    Column {
-      id: textCol
-      anchors.left: parent.left
-      anchors.right: ctrlSlot.left
-      anchors.rightMargin: Style.space(16)
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: Style.space(2)
-      Text {
-        width: parent.width
-        textFormat: Text.PlainText
-        text: fr.title
-        color: fr.dimmed ? win.muted : win.ink
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-        font.weight: Font.Medium
-        elide: Text.ElideRight
-      }
-      Text {
-        visible: fr.subtitle.length > 0
-        width: parent.width
-        textFormat: Text.PlainText
-        text: fr.subtitle
-        color: fr.dimmed ? win.dim : win.muted
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
-      }
-    }
-    Item {
-      id: ctrlSlot
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      implicitWidth: childrenRect.width
-      implicitHeight: childrenRect.height
-      width: implicitWidth
-      height: implicitHeight
-    }
-  }
-
-  // FlatRow with a status dot and a subtitle that wraps (it often holds a URL).
-  component StatusRow: Item {
-    id: sr
-    property string title: ""
-    property string subtitle: ""
-    property color tone: win.dim
-    property bool topRule: true
-    default property alias control: srSlot.data
-    width: parent ? parent.width : 0
-    height: Math.max(Style.space(60), Math.max(srText.implicitHeight, srSlot.implicitHeight) + Style.space(24))
-    Rectangle { visible: sr.topRule; width: parent.width; height: 1; color: win.hairline }
-    Rectangle {
-      x: 0
-      y: srText.y + Style.space(6)
-      width: Style.space(8); height: width; radius: width / 2
-      color: sr.tone
-    }
-    Column {
-      id: srText
-      x: Style.space(18)
-      width: Math.max(0, srSlot.x - x - Style.space(16))
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: Style.space(3)
-      Text {
-        width: parent.width
-        textFormat: Text.PlainText
-        text: sr.title
-        color: win.ink
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-        font.weight: Font.Medium
-        elide: Text.ElideRight
-      }
-      Text {
-        visible: sr.subtitle.length > 0
-        width: parent.width
-        textFormat: Text.PlainText
-        text: sr.subtitle
-        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-        color: win.muted
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-      }
-    }
-    Item {
-      id: srSlot
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      implicitWidth: childrenRect.width
-      implicitHeight: childrenRect.height
-      width: implicitWidth
-      height: implicitHeight
     }
   }
 
@@ -1462,6 +1406,530 @@ FloatingWindow {
     }
   }
 
+  // ------------------------------------------------------------------ layout system
+  // Every pane is the same stack: a Section header (title, optional count and
+  // hint, primary action on the right) above one elevated card of rows. Rows
+  // draw a hairline above themselves except the first one in a card, so a card
+  // never starts or ends with a rule, even while search hides some rows.
+  component FlatRow: Item {
+    id: fr
+    property string title: ""
+    property string subtitle: ""
+    property bool topRule: true
+    property bool dimmed: false
+    readonly property string searchText: title + " " + subtitle
+    // Narrow window: when the control would leave the text under ~220px, the
+    // control drops below the text instead of squeezing it to a few letters.
+    readonly property bool stacked: ctrlSlot.implicitWidth > 0 && width - ctrlSlot.implicitWidth - Style.space(20) < Style.space(220)
+    default property alias control: ctrlSlot.data
+    width: parent ? parent.width : 0
+    height: stacked
+      ? textCol.implicitHeight + Style.space(10) + ctrlSlot.implicitHeight + Style.space(26)
+      : Math.max(Style.space(58), Math.max(textCol.implicitHeight, ctrlSlot.implicitHeight) + Style.space(24))
+    visible: win.matchesSearch(searchText)
+    Rectangle {
+      visible: fr.topRule && fr.y > 0
+      anchors.top: parent.top
+      width: parent.width
+      height: 1
+      color: win.hairline
+    }
+    Column {
+      id: textCol
+      width: fr.stacked ? fr.width : Math.max(0, fr.width - ctrlSlot.width - Style.space(20))
+      y: fr.stacked ? Style.space(13) : Math.round((fr.height - implicitHeight) / 2)
+      spacing: Style.space(3)
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: fr.title
+        color: fr.dimmed ? win.muted : win.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        font.weight: Font.Medium
+        elide: Text.ElideRight
+      }
+      Text {
+        visible: fr.subtitle.length > 0
+        width: parent.width
+        textFormat: Text.PlainText
+        text: fr.subtitle
+        color: fr.dimmed ? win.dim : win.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+        maximumLineCount: 2
+        elide: Text.ElideRight
+      }
+    }
+    Item {
+      id: ctrlSlot
+      x: fr.stacked ? 0 : fr.width - width
+      y: fr.stacked ? textCol.y + textCol.implicitHeight + Style.space(10) : Math.round((fr.height - height) / 2)
+      implicitWidth: childrenRect.width
+      implicitHeight: childrenRect.height
+      width: implicitWidth
+      height: implicitHeight
+    }
+  }
+
+  // FlatRow with a status dot, a subtitle that wraps, and an optional detail
+  // line (a URL) in the accent colour.
+  component StatusRow: Item {
+    id: sr
+    property string title: ""
+    property string subtitle: ""
+    property string detail: ""
+    property color tone: win.dim
+    property bool topRule: true
+    readonly property string searchText: title + " " + subtitle
+    default property alias control: srSlot.data
+    width: parent ? parent.width : 0
+    height: Math.max(Style.space(64), Math.max(srText.implicitHeight, srSlot.implicitHeight) + Style.space(26))
+    Rectangle { visible: sr.topRule && sr.y > 0; width: parent.width; height: 1; color: win.hairline }
+    Rectangle {
+      x: 0
+      y: srText.y + Style.space(6)
+      width: Style.space(8); height: width; radius: width / 2
+      color: sr.tone
+    }
+    Column {
+      id: srText
+      x: Style.space(20)
+      width: Math.max(0, srSlot.x - x - Style.space(20))
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(3)
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: sr.title
+        color: win.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        font.weight: Font.Medium
+        elide: Text.ElideRight
+      }
+      Text {
+        visible: sr.subtitle.length > 0
+        width: parent.width
+        textFormat: Text.PlainText
+        text: sr.subtitle
+        wrapMode: Text.WordWrap
+        color: win.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+      Text {
+        visible: sr.detail.length > 0
+        width: parent.width
+        topPadding: Style.space(2)
+        textFormat: Text.PlainText
+        text: sr.detail
+        elide: Text.ElideMiddle
+        color: win.accent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.weight: Font.Medium
+      }
+    }
+    Item {
+      id: srSlot
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      implicitWidth: childrenRect.width
+      implicitHeight: childrenRect.height
+      width: implicitWidth
+      height: implicitHeight
+    }
+  }
+
+  // A row that opens or closes the block below it (Advanced address, rate limits).
+  component DisclosureRow: Item {
+    id: dr
+    property string title: ""
+    property string subtitle: ""
+    property bool open: false
+    property bool topRule: true
+    property bool framed: false
+    readonly property string searchText: title + " " + subtitle
+    signal toggled()
+    width: parent ? parent.width : 0
+    height: Math.max(Style.space(framed ? 44 : 52), drCol.implicitHeight + Style.space(framed ? 16 : 22))
+    Accessible.role: Accessible.Button
+    Accessible.name: title
+    Rectangle {
+      visible: dr.framed
+      anchors.fill: parent
+      radius: Style.space(6)
+      color: drArea.containsMouse ? Util.alpha(win.ink, 0.05) : win.stageBg
+      border.width: 1
+      border.color: win.hairline
+    }
+    Rectangle { visible: !dr.framed && dr.topRule && dr.y > 0; width: parent.width; height: 1; color: win.hairline }
+    Column {
+      id: drCol
+      anchors.left: parent.left
+      anchors.leftMargin: dr.framed ? Style.space(12) : 0
+      anchors.right: drChevron.left
+      anchors.rightMargin: Style.space(12)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: dr.title
+        color: win.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        font.weight: Font.Medium
+        elide: Text.ElideRight
+      }
+      Text {
+        visible: dr.subtitle.length > 0
+        width: parent.width
+        textFormat: Text.PlainText
+        text: dr.subtitle
+        color: win.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideMiddle
+      }
+    }
+    Text {
+      id: drChevron
+      anchors.right: parent.right
+      anchors.rightMargin: dr.framed ? Style.space(12) : 0
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: dr.open ? "\u{f0140}" : "\u{f0142}" // md-chevron-down / md-chevron-right
+      color: drArea.containsMouse ? win.ink : win.muted
+      font.family: Style.font.family
+      font.pixelSize: Style.font.body
+    }
+    MouseArea {
+      id: drArea
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: dr.toggled()
+    }
+  }
+
+  // Small tinted label used for scannable rule summaries.
+  component Pill: Rectangle {
+    id: pl
+    property string text: ""
+    property color tone: win.muted
+    property bool strong: false
+    height: Style.space(20)
+    width: plTxt.width + Style.space(14)
+    radius: Style.space(4)
+    color: Util.alpha(tone, strong ? 0.16 : 0.07)
+    border.width: 1
+    border.color: Util.alpha(tone, strong ? 0.5 : 0.24)
+    Text {
+      id: plTxt
+      anchors.centerIn: parent
+      width: Math.min(implicitWidth, Style.space(220))
+      elide: Text.ElideRight
+      textFormat: Text.PlainText
+      text: pl.text
+      color: pl.tone
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      font.weight: pl.strong ? Font.DemiBold : Font.Medium
+    }
+  }
+
+  // One item in a card list (profiles, webhooks, rules): a leading dot or glyph,
+  // title, then a subtitle and/or pills, with controls on the right. An accent
+  // bar on the card edge marks the item open in the editor below.
+  component ListRow: Item {
+    id: lr
+    property string title: ""
+    property string subtitle: ""
+    property string glyph: ""
+    property bool dot: false
+    property color leadColor: win.accent
+    property bool editing: false
+    property bool dimmed: false
+    property var pills: []
+    property string searchExtra: ""
+    readonly property string searchText: title + " " + subtitle + " " + searchExtra
+    default property alias control: lrSlot.data
+    width: parent ? parent.width : 0
+    height: Math.max(Style.space(62), Math.max(lrCol.implicitHeight, lrSlot.implicitHeight) + Style.space(26))
+    visible: win.matchesSearch(searchText)
+    Rectangle { visible: lr.y > 0; width: parent.width; height: 1; color: win.hairline }
+    Rectangle {
+      visible: lr.editing
+      x: -win.cardPad + Style.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(3)
+      height: parent.height - Style.space(26)
+      radius: width / 2
+      color: win.accent
+    }
+    Item {
+      id: lrLead
+      width: (lr.dot || lr.glyph.length > 0) ? Style.space(24) : 0
+      height: parent.height
+      Rectangle {
+        visible: lr.dot && lr.glyph.length === 0
+        anchors.verticalCenter: parent.verticalCenter
+        x: Style.space(1)
+        width: Style.space(9); height: width; radius: width / 2
+        color: lr.dimmed ? Util.alpha(lr.leadColor, 0.4) : lr.leadColor
+      }
+      Text {
+        visible: lr.glyph.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: lr.glyph
+        color: lr.dimmed ? win.dim : lr.leadColor
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+      }
+    }
+    Column {
+      id: lrCol
+      anchors.left: lrLead.right
+      anchors.right: lrSlot.left
+      anchors.rightMargin: Style.space(16)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(5)
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: lr.title
+        color: lr.dimmed ? win.muted : win.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        font.weight: Font.DemiBold
+        elide: Text.ElideRight
+      }
+      Text {
+        visible: lr.subtitle.length > 0
+        width: parent.width
+        textFormat: Text.PlainText
+        text: lr.subtitle
+        color: win.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+        maximumLineCount: 2
+        elide: Text.ElideRight
+      }
+      Flow {
+        visible: lr.pills.length > 0
+        width: parent.width
+        spacing: Style.space(6)
+        Repeater {
+          model: lr.pills
+          delegate: Pill {
+            required property var modelData
+            text: String(modelData.text || "")
+            tone: modelData.tone !== undefined ? modelData.tone : win.muted
+            strong: !!modelData.strong
+          }
+        }
+      }
+    }
+    Item {
+      id: lrSlot
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      implicitWidth: childrenRect.width
+      implicitHeight: childrenRect.height
+      width: implicitWidth
+      height: implicitHeight
+    }
+  }
+
+  // Quiet in-card message for an empty list.
+  component EmptyNote: Text {
+    width: parent ? parent.width : 0
+    topPadding: Style.space(16)
+    bottomPadding: Style.space(16)
+    wrapMode: Text.WordWrap
+    textFormat: Text.PlainText
+    color: win.muted
+    font.family: Style.font.family
+    font.pixelSize: Style.font.bodySmall
+    lineHeight: 1.15
+  }
+
+  // Header + card. Children go into the card; headerActions sit right-aligned
+  // beside the title. While searching, a section shows only if one of its rows
+  // (anything with searchText) matches, or, for a card without rows, its title
+  // or keywords do.
+  component Section: Column {
+    id: sec
+    property string title: ""
+    property string count: ""
+    property string hint: ""
+    property string keywords: ""
+    property bool first: false
+    property bool cardVisible: true
+    property int vpad: Style.space(4)
+    property int cardSpacing: 0
+    default property alias content: secCol.data
+    property alias headerActions: secSlot.data
+    readonly property bool matched: {
+      if (!win.searching) return true
+      var kids = secCol.children
+      var searchable = 0
+      for (var i = 0; i < kids.length; i++) {
+        var t = kids[i].searchText
+        if (t === undefined) continue
+        searchable++
+        if (win.matchesSearch(t)) return true
+      }
+      return searchable === 0 && win.matchesSearch(sec.title + " " + sec.keywords)
+    }
+    visible: matched
+    width: parent ? parent.width : 0
+
+    Item {
+      width: parent.width
+      height: (sec.first ? Style.space(10) : Style.space(28)) + secBar.height + Style.space(10)
+      Item {
+        id: secBar
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Style.space(10)
+        width: parent.width
+        height: Math.max(secHead.implicitHeight, secSlot.implicitHeight)
+        Column {
+          id: secHead
+          anchors.left: parent.left
+          anchors.right: secSlot.left
+          anchors.rightMargin: Style.space(12)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(3)
+          Row {
+            spacing: Style.space(8)
+            Text {
+              textFormat: Text.PlainText
+              text: sec.title
+              color: win.ink
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.DemiBold
+            }
+            Text {
+              visible: sec.count.length > 0
+              textFormat: Text.PlainText
+              text: sec.count
+              color: win.dim
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.Medium
+            }
+          }
+          Text {
+            visible: sec.hint.length > 0
+            width: parent.width
+            textFormat: Text.PlainText
+            text: sec.hint
+            wrapMode: Text.WordWrap
+            color: win.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+        }
+        Item {
+          id: secSlot
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          implicitWidth: childrenRect.width
+          implicitHeight: childrenRect.height
+          width: implicitWidth
+          height: implicitHeight
+        }
+      }
+    }
+    Rectangle {
+      visible: sec.cardVisible
+      width: parent.width
+      height: secCol.implicitHeight + sec.vpad * 2
+      radius: win.cardRadius
+      color: win.cardBg
+      border.width: 1
+      border.color: win.cardLine
+      Column {
+        id: secCol
+        x: win.cardPad
+        y: sec.vpad
+        width: parent.width - win.cardPad * 2
+        spacing: sec.cardSpacing
+      }
+    }
+  }
+
+  // A card without a header: inline editors that open under their list.
+  component Card: Rectangle {
+    id: card
+    property bool emphasized: false
+    property int vpad: Style.space(16)
+    property int spacing: Style.space(14)
+    default property alias content: cardCol.data
+    width: parent ? parent.width : 0
+    height: cardCol.implicitHeight + vpad * 2
+    radius: win.cardRadius
+    color: win.cardBg
+    border.width: 1
+    border.color: emphasized ? win.activeNavBorder : win.cardLine
+    Column {
+      id: cardCol
+      x: win.cardPad
+      y: card.vpad
+      width: card.width - win.cardPad * 2
+      spacing: card.spacing
+    }
+  }
+
+  // Numbered step heading inside an editor card.
+  component StepHeader: Item {
+    id: sth
+    property string step: ""
+    property string title: ""
+    property string hint: ""
+    width: parent ? parent.width : 0
+    height: Math.max(stBadge.visible ? stBadge.height : 0, sthCol.implicitHeight)
+    Rectangle {
+      id: stBadge
+      visible: sth.step.length > 0
+      width: Style.space(22); height: width; radius: width / 2
+      color: win.activeNavBg
+      border.width: 1
+      border.color: win.activeNavBorder
+      Text {
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: sth.step
+        color: win.accent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.weight: Font.Bold
+      }
+    }
+    Column {
+      id: sthCol
+      x: stBadge.visible ? stBadge.width + Style.space(10) : 0
+      width: parent.width - x
+      spacing: Style.space(2)
+      topPadding: stBadge.visible ? Style.space(2) : 0
+      SectionTitle { width: parent.width; text: sth.title; font.pixelSize: Style.font.body }
+      FieldLabel { visible: sth.hint.length > 0; width: parent.width; wrapMode: Text.WordWrap; text: sth.hint }
+    }
+  }
+
+  // Hairline between editor steps.
+  component Rule: Rectangle {
+    width: parent ? parent.width : 0
+    height: 1
+    color: win.hairline
+  }
   // ------------------------------------------------------------------ window body
   FocusScope {
     id: focusScope
@@ -1857,14 +2325,15 @@ FloatingWindow {
           x: Style.space(28)
           y: Style.space(22)
           width: contentFlick.width - Style.space(56)
-          spacing: Style.space(2)
+          spacing: 0
 
           // Pane header
           Row {
             width: parent.width
             spacing: Style.space(12)
-            bottomPadding: Style.space(16)
+            bottomPadding: Style.space(12)
             Text {
+              id: paneGlyph
               anchors.top: parent.top
               anchors.topMargin: Style.space(2)
               textFormat: Text.PlainText
@@ -1874,8 +2343,11 @@ FloatingWindow {
               font.pixelSize: Style.font.title
             }
             Column {
+              width: parent.width - paneGlyph.width - parent.spacing
               spacing: Style.space(3)
               Text {
+                width: parent.width
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: win.currentPaneMeta.title
                 color: win.ink
@@ -1884,6 +2356,8 @@ FloatingWindow {
                 font.weight: Font.Bold
               }
               Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
                 text: win.currentPaneMeta.subtitle
                 color: win.muted
@@ -1898,246 +2372,230 @@ FloatingWindow {
             visible: win.activePane === "general"
             width: parent.width
 
-            // Live Bar Preview stage
-            Rectangle {
-              visible: win.searchQuery.trim().length === 0
-              width: parent.width
-              height: Style.space(86)
-              radius: Style.space(6)
-              color: win.stageBg
-              border.width: 1
-              border.color: win.edge
-
-              Text {
-                x: Style.space(14); y: Style.space(10)
-                textFormat: Text.PlainText
-                text: "LIVE BAR PREVIEW"
-                color: win.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.weight: Font.DemiBold
-                font.letterSpacing: 1.0
-              }
-              Text {
-                anchors.right: parent.right; anchors.rightMargin: Style.space(14); y: Style.space(10)
-                textFormat: Text.PlainText
-                text: "Ctrl+1..7 switches panes"
-                color: win.dim
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
-
-              Rectangle {
-                x: Style.space(14); y: Style.space(34)
-                width: parent.width - Style.space(28)
-                height: Style.space(36)
-                radius: Style.space(5)
-                color: Qt.darker(win.stageBg, 1.18)
-                border.width: 1
-                border.color: win.hairline
-
-                Row {
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(10)
+            Section {
+              first: true
+              title: "Bar"
+              keywords: "bar preview icon workspace switcher"
+              // Live bar preview: workspace badges and the WatchOut icon as the bar draws them.
+              Item {
+                visible: !win.searching
+                width: parent.width
+                height: Style.space(64)
+                Rectangle {
                   anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(5)
-                  Repeater {
-                    model: [1, 2, 3, 4, 5, 6]
-                    delegate: Rectangle {
-                      required property int modelData
-                      readonly property bool isCur: modelData === 1
-                      readonly property bool hasUnread: modelData === 2 && win.ws.showOnSwitcher !== false
-                      readonly property bool isMuted: !!(win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0)
-                      readonly property string style: String(win.ws.badgeStyle || "Dot")
-                      height: Style.space(22)
-                      width: (hasUnread && style === "Count") ? Style.space(38) : Style.space(26)
-                      radius: Style.space(4)
-                      color: isCur ? win.activeNavBg
-                        : (hasUnread && style === "Glow") ? Util.alpha(win.accent, 0.24)
-                        : hasUnread ? Util.alpha(win.ink, 0.06) : "transparent"
-                      border.width: isCur || (hasUnread && (style === "Ring" || style === "Count")) ? 1 : 0
-                      border.color: isCur ? win.activeNavBorder : win.accent
+                  width: parent.width
+                  height: Style.space(36)
+                  radius: Style.space(6)
+                  color: win.stageBg
+                  border.width: 1
+                  border.color: win.hairline
 
-                      Row {
-                        anchors.centerIn: parent
-                        spacing: Style.space(4)
-                        Text {
-                          anchors.verticalCenter: parent.verticalCenter
-                          textFormat: Text.PlainText
-                          text: String(modelData)
-                          color: isCur ? win.accent : isMuted ? win.dim : win.ink
-                          font.family: Style.font.family
-                          font.pixelSize: Style.font.caption
-                          font.weight: isCur ? Font.Bold : Font.Normal
-                        }
-                        Rectangle {
-                          visible: hasUnread && style === "Count"
-                          anchors.verticalCenter: parent.verticalCenter
-                          width: Style.space(14); height: Style.space(14); radius: Style.space(7)
-                          color: win.accent
+                  Row {
+                    anchors.left: parent.left; anchors.leftMargin: Style.space(10)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(5)
+                    Repeater {
+                      model: [1, 2, 3, 4, 5, 6]
+                      delegate: Rectangle {
+                        required property int modelData
+                        readonly property bool isCur: modelData === 1
+                        readonly property bool hasUnread: modelData === 2 && win.ws.showOnSwitcher !== false
+                        readonly property bool isMuted: !!(win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0)
+                        readonly property string style: String(win.ws.badgeStyle || "Dot")
+                        height: Style.space(22)
+                        width: (hasUnread && style === "Count") ? Style.space(38) : Style.space(26)
+                        radius: Style.space(4)
+                        color: isCur ? win.activeNavBg
+                          : (hasUnread && style === "Glow") ? Util.alpha(win.accent, 0.24)
+                          : hasUnread ? Util.alpha(win.ink, 0.06) : "transparent"
+                        border.width: isCur || (hasUnread && (style === "Ring" || style === "Count")) ? 1 : 0
+                        border.color: isCur ? win.activeNavBorder : win.accent
+
+                        Row {
+                          anchors.centerIn: parent
+                          spacing: Style.space(4)
                           Text {
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText; text: "3"; color: win.onAccent
-                            font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: String(modelData)
+                            color: isCur ? win.accent : isMuted ? win.dim : win.ink
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            font.weight: isCur ? Font.Bold : Font.Normal
+                          }
+                          Rectangle {
+                            visible: hasUnread && style === "Count"
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Style.space(14); height: Style.space(14); radius: Style.space(7)
+                            color: win.accent
+                            Text {
+                              anchors.centerIn: parent
+                              textFormat: Text.PlainText; text: "3"; color: win.onAccent
+                              font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold
+                            }
                           }
                         }
-                      }
-                      Rectangle {
-                        visible: hasUnread && style === "Dot"
-                        anchors.top: parent.top; anchors.right: parent.right; anchors.margins: Style.space(2)
-                        width: Style.space(5); height: width; radius: width / 2
-                        color: win.accent
-                      }
-                      Rectangle {
-                        visible: isMuted
-                        anchors.top: parent.top; anchors.right: parent.right; anchors.margins: Style.space(2)
-                        width: Style.space(5); height: width; radius: width / 2
-                        color: win.warnTone
+                        Rectangle {
+                          visible: hasUnread && style === "Dot"
+                          anchors.top: parent.top; anchors.right: parent.right; anchors.margins: Style.space(2)
+                          width: Style.space(5); height: width; radius: width / 2
+                          color: win.accent
+                        }
+                        Rectangle {
+                          visible: isMuted
+                          anchors.top: parent.top; anchors.right: parent.right; anchors.margins: Style.space(2)
+                          width: Style.space(5); height: width; radius: width / 2
+                          color: win.warnTone
+                        }
                       }
                     }
                   }
-                }
 
-                Text {
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: Qt.formatDateTime(new Date(), "ddd d MMM  HH:mm")
-                  color: win.muted
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                }
-
-                // Bell widget preview reflecting general.badge (Count | Dot | Highlight | None)
-                Rectangle {
-                  readonly property string bellBadge: String(win.general.badge || "Count")
-                  readonly property int cnt: win.service ? Math.max(3, win.service.unreadCount) : 3
-                  anchors.right: parent.right; anchors.rightMargin: Style.space(10)
-                  anchors.verticalCenter: parent.verticalCenter
-                  height: Style.space(24)
-                  width: bellPreviewTxt.implicitWidth + Style.space(18)
-                  radius: Style.space(5)
-                  color: bellBadge === "Highlight" ? win.accent : win.activeNavBg
-                  border.width: 1
-                  border.color: bellBadge === "Highlight" ? win.accent : win.activeNavBorder
                   Text {
-                    id: bellPreviewTxt
                     anchors.centerIn: parent
+                    visible: parent.width > Style.space(460)
                     textFormat: Text.PlainText
-                    text: parent.bellBadge === "Count" ? ("\u{f009a}  " + parent.cnt)
-                        : parent.bellBadge === "Dot" ? "\u{f009a} ·"
-                        : "\u{f009a}"
-                    color: parent.bellBadge === "Highlight" ? win.onAccent : win.accent
+                    text: Qt.formatDateTime(new Date(), "ddd d MMM  HH:mm")
+                    color: win.muted
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
-                    font.weight: Font.DemiBold
+                  }
+
+                  // The WatchOut icon as the bar shows it for the chosen badge style.
+                  Row {
+                    readonly property string bellBadge: String(win.general.badge || "Count")
+                    readonly property int cnt: win.service ? Math.max(3, win.service.unreadCount) : 3
+                    anchors.right: parent.right; anchors.rightMargin: Style.space(12)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(4)
+                    Image {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: Style.space(18); height: width
+                      sourceSize.width: width; sourceSize.height: height
+                      source: Brand.iconDataUrl(parent.bellBadge === "None" ? "normal" : "unread", win.barPreviewColors, win.barIconFamily)
+                    }
+                    Text {
+                      visible: parent.bellBadge === "Count"
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: String(parent.cnt)
+                      color: win.barPreviewColors.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.weight: Font.DemiBold
+                    }
                   }
                 }
               }
-            }
-
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "NOTIFICATION TYPES" }
-            FlatRow {
-              topRule: false
-              title: "Show popups"
-              subtitle: "Display live toast banners on screen (off keeps alerts in drawer only)"
-              RectSwitch { checked: win.general.popupsEnabled !== false; onToggled: function(v) { win.generalField("popupsEnabled", v) } }
-            }
-            FlatRow {
-              title: "Play sound"
-              subtitle: "Play a subtle chime when new notifications arrive"
-              RectSwitch { checked: win.general.soundEnabled !== false; onToggled: function(v) { win.generalField("soundEnabled", v) } }
-            }
-            FlatRow {
-              title: "Show workspace badges"
-              subtitle: "Display unread indicators on P1–P6 in the top bar switcher"
-              RectSwitch { checked: win.ws.showOnSwitcher !== false; onToggled: function(v) { if (win.service) win.service.setShowOnSwitcher(v) } }
-            }
-            FlatRow {
-              title: "Workspace badge style"
-              subtitle: "Indicator style rendered on workspaces with unread alerts"
-              dimmed: win.ws.showOnSwitcher === false
-              SegControl {
-                options: ["Dot", "Count", "Glow", "Ring"]
-                current: String(win.ws.badgeStyle || "Dot")
-                interactive: win.ws.showOnSwitcher !== false
-                onPicked: function(v) { if (win.service) win.service.setWorkspaceBadgeStyle(v) }
+              FlatRow {
+                title: "Bar badge"
+                subtitle: "How unread notifications show on the bar icon"
+                SegControl {
+                  options: ["Count", "Dot", "Highlight", "None"]
+                  current: String(win.general.badge || "Count")
+                  onPicked: function(v) { win.generalField("badge", v) }
+                }
               }
             }
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "BANNERS & INTERACTION" }
-            FlatRow {
-              topRule: false
-              title: "Banner duration"
-              subtitle: win.general.keepBannersUntilActed ? "Disabled while Keep banners until acted is on" : "Seconds before a popup tucks into the drawer"
-              dimmed: !!win.general.keepBannersUntilActed
-              StepperBox {
-                value: Math.round(Policy.clampBannerDuration(win.general.bannerDurationMs !== undefined ? win.general.bannerDurationMs : 7000) / 1000)
-                minVal: 2; maxVal: 60; step: 1; suffix: " s"
-                interactive: !win.general.keepBannersUntilActed
-                onChanged: function(v) { win.generalField("bannerDurationMs", v * 1000) }
+            Section {
+              title: "Notifications"
+              FlatRow {
+                title: "Show popups"
+                subtitle: "Show banners on screen. Off keeps alerts in the drawer only."
+                RectSwitch { checked: win.general.popupsEnabled !== false; onToggled: function(v) { win.generalField("popupsEnabled", v) } }
               }
-            }
-            FlatRow {
-              title: "Keep banners until acted"
-              subtitle: "Hold popups on screen until dismissed or answered"
-              RectSwitch { checked: !!win.general.keepBannersUntilActed; onToggled: function(v) { win.generalField("keepBannersUntilActed", v) } }
-            }
-            FlatRow {
-              title: "Click notification to copy"
-              subtitle: "Copy notification text on click instead of focusing the source app"
-              RectSwitch { checked: !!win.general.clickToCopy; onToggled: function(v) { win.generalField("clickToCopy", v) } }
-            }
-            FlatRow {
-              title: "Show notification body"
-              subtitle: "Show message preview lines on cards and banners"
-              RectSwitch { checked: win.general.showBody !== false; onToggled: function(v) { win.generalField("showBody", v) } }
-            }
-            FlatRow {
-              title: "Rich media thumbnails"
-              subtitle: win.general.showBody === false ? "Requires Show notification body" : "Show inline previews for screenshots and album art"
-              dimmed: win.general.showBody === false
-              RectSwitch {
-                checked: win.general.showMediaThumbnails !== false
-                interactive: win.general.showBody !== false
-                onToggled: function(v) { win.generalField("showMediaThumbnails", v) }
+              FlatRow {
+                title: "Play sound"
+                subtitle: "Play a subtle chime when new notifications arrive"
+                RectSwitch { checked: win.general.soundEnabled !== false; onToggled: function(v) { win.generalField("soundEnabled", v) } }
+              }
+              FlatRow {
+                title: "Show workspace badges"
+                subtitle: "Mark unread notifications on P1–P6 in the bar's workspace switcher"
+                RectSwitch { checked: win.ws.showOnSwitcher !== false; onToggled: function(v) { if (win.service) win.service.setShowOnSwitcher(v) } }
+              }
+              FlatRow {
+                title: "Workspace badge style"
+                subtitle: "How a workspace with unread notifications is marked"
+                dimmed: win.ws.showOnSwitcher === false
+                SegControl {
+                  options: ["Dot", "Count", "Glow", "Ring"]
+                  current: String(win.ws.badgeStyle || "Dot")
+                  interactive: win.ws.showOnSwitcher !== false
+                  onPicked: function(v) { if (win.service) win.service.setWorkspaceBadgeStyle(v) }
+                }
               }
             }
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "HISTORY & RETENTION" }
-            FlatRow {
-              topRule: false
-              title: "Bar badge"
-              subtitle: "How unread notifications are indicated on the bell widget"
-              SegControl {
-                options: ["Count", "Dot", "Highlight", "None"]
-                current: String(win.general.badge || "Count")
-                onPicked: function(v) { win.generalField("badge", v) }
+            Section {
+              title: "Banners"
+              FlatRow {
+                title: "Banner duration"
+                subtitle: win.general.keepBannersUntilActed ? "Off while banners stay until acted on" : "Seconds before a banner tucks into the drawer"
+                dimmed: !!win.general.keepBannersUntilActed
+                StepperBox {
+                  value: Math.round(Policy.clampBannerDuration(win.general.bannerDurationMs !== undefined ? win.general.bannerDurationMs : 7000) / 1000)
+                  minVal: 2; maxVal: 60; step: 1; suffix: " s"
+                  interactive: !win.general.keepBannersUntilActed
+                  onChanged: function(v) { win.generalField("bannerDurationMs", v * 1000) }
+                }
+              }
+              FlatRow {
+                title: "Keep banners until acted on"
+                subtitle: "Banners stay on screen until you dismiss or answer them"
+                RectSwitch { checked: !!win.general.keepBannersUntilActed; onToggled: function(v) { win.generalField("keepBannersUntilActed", v) } }
+              }
+              FlatRow {
+                title: "Click to copy"
+                subtitle: "Clicking a notification copies its text instead of focusing the app"
+                RectSwitch { checked: !!win.general.clickToCopy; onToggled: function(v) { win.generalField("clickToCopy", v) } }
+              }
+              FlatRow {
+                title: "Show message previews"
+                subtitle: "Show body text on cards and banners"
+                RectSwitch { checked: win.general.showBody !== false; onToggled: function(v) { win.generalField("showBody", v) } }
+              }
+              FlatRow {
+                title: "Media thumbnails"
+                subtitle: win.general.showBody === false ? "Needs message previews" : "Show screenshots and album art inline"
+                dimmed: win.general.showBody === false
+                RectSwitch {
+                  checked: win.general.showMediaThumbnails !== false
+                  interactive: win.general.showBody !== false
+                  onToggled: function(v) { win.generalField("showMediaThumbnails", v) }
+                }
               }
             }
-            FlatRow {
-              title: "Keep history"
-              subtitle: "Days to retain archived notifications in the drawer"
-              StepperBox {
-                value: Number(win.general.keepDays !== undefined ? win.general.keepDays : 14)
-                minVal: 1; maxVal: 90; step: 1; suffix: " d"
-                onChanged: function(v) { win.generalField("keepDays", v) }
+
+            Section {
+              title: "History"
+              FlatRow {
+                title: "Keep history"
+                subtitle: "Days to keep past notifications in the drawer"
+                StepperBox {
+                  value: Number(win.general.keepDays !== undefined ? win.general.keepDays : 14)
+                  minVal: 1; maxVal: 90; step: 1; suffix: " d"
+                  onChanged: function(v) { win.generalField("keepDays", v) }
+                }
               }
-            }
-            FlatRow {
-              title: "Max stored items"
-              subtitle: "Maximum notifications retained in history"
-              StepperBox {
-                value: Number(win.general.maxItems !== undefined ? win.general.maxItems : 400)
-                minVal: 50; maxVal: 2000; step: 50; suffix: ""
-                onChanged: function(v) { win.generalField("maxItems", v) }
+              FlatRow {
+                title: "Max stored items"
+                subtitle: "Oldest notifications go first past this limit"
+                StepperBox {
+                  value: Number(win.general.maxItems !== undefined ? win.general.maxItems : 400)
+                  minVal: 50; maxVal: 2000; step: 50; suffix: ""
+                  onChanged: function(v) { win.generalField("maxItems", v) }
+                }
               }
-            }
-            FlatRow {
-              title: "Default snooze"
-              subtitle: "Minutes used by the one-click Snooze action on cards"
-              StepperBox {
-                value: Policy.clampSnoozeMinutes(win.general.defaultSnoozeMin)
-                minVal: 1; maxVal: 1440; step: 5; suffix: " m"
-                onChanged: function(v) { win.generalField("defaultSnoozeMin", v) }
+              FlatRow {
+                title: "Default snooze"
+                subtitle: "Minutes used by the Snooze action on cards"
+                StepperBox {
+                  value: Policy.clampSnoozeMinutes(win.general.defaultSnoozeMin)
+                  minVal: 1; maxVal: 1440; step: 5; suffix: " m"
+                  onChanged: function(v) { win.generalField("defaultSnoozeMin", v) }
+                }
               }
             }
           }
@@ -2147,510 +2605,475 @@ FloatingWindow {
             visible: win.activePane === "focus"
             width: parent.width
 
-            // 24-hour Schedule Timeline Stage
-            Rectangle {
-              visible: win.searchQuery.trim().length === 0
-              width: parent.width
-              height: Style.space(98)
-              radius: Style.space(6)
-              color: win.stageBg
-              border.width: 1
-              border.color: win.edge
-
-              Text {
-                x: Style.space(14); y: Style.space(11)
-                textFormat: Text.PlainText
-                text: "24-HOUR SCHEDULE COVERAGE"
-                color: win.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.weight: Font.DemiBold
-                font.letterSpacing: 1.0
-              }
-              ActionBtn {
-                anchors.right: parent.right; anchors.rightMargin: Style.space(12); y: Style.space(7)
-                label: "+ New Profile"
+            Section {
+              first: true
+              title: "Scheduled profiles"
+              count: win.profiles.length > 0 ? String(win.profiles.length) : ""
+              keywords: "focus schedule timeline profile quiet hours"
+              headerActions: ActionBtn {
+                label: "New profile"
+                glyph: "\u{f0415}" // md-plus
                 primary: true
+                interactive: !(win.draft && win.draft.isNew)
                 onClicked: { win.draft = win.newDraft(); win.scrollToProfileEditor() }
               }
 
-              // Timeline bar
+              // 24-hour coverage. Profiles that overlap get their own lane, so
+              // their names never draw on top of each other.
               Item {
-                id: timelineTrack
-                x: Style.space(14); y: Style.space(42)
-                width: parent.width - Style.space(28)
-                height: Style.space(22)
-                Rectangle {
-                  anchors.fill: parent
-                  radius: Style.space(4)
-                  color: win.cardBg
-                  border.width: 1; border.color: win.edge
-                }
-                Repeater {
-                  model: win.profiles
-                  delegate: Item {
-                    required property var modelData
-                    required property int index
-                    anchors.fill: parent
-                    readonly property int startM: Policy.parseMinutes(modelData.start)
-                    readonly property int endM: Policy.parseMinutes(modelData.end)
-                    readonly property bool validSpan: startM >= 0 && endM >= 0 && startM !== endM
-                    readonly property bool overnight: validSpan && endM < startM
-                    readonly property color tone: index % 2 === 0 ? win.altTone : win.accent
-                    // First segment
-                    Rectangle {
-                      visible: parent.validSpan
-                      x: parent.width * (Math.max(0, startM) / 1440.0)
-                      y: 2; height: parent.height - 4
-                      width: Math.max(4, parent.width * ((overnight ? (1440 - startM) : (endM - startM)) / 1440.0))
-                      radius: Style.space(3)
-                      color: Util.alpha(tone, modelData.enabled ? 0.28 : 0.12)
-                      border.width: 1; border.color: Util.alpha(tone, modelData.enabled ? 0.85 : 0.35)
-                      Text {
-                        visible: parent.width > Style.space(44)
-                        anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: Style.space(4); anchors.rightMargin: Style.space(4)
-                        anchors.verticalCenter: parent.verticalCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        textFormat: Text.PlainText
-                        text: String(modelData.name || "Profile")
-                        color: tone
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption - 1
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                      }
-                    }
-                    // Wrapped morning segment for overnight profiles
-                    Rectangle {
-                      visible: parent.overnight && endM > 0
-                      x: 2; y: 2; height: parent.height - 4
-                      width: Math.max(4, parent.width * (endM / 1440.0) - 2)
-                      radius: Style.space(3)
-                      color: Util.alpha(tone, modelData.enabled ? 0.28 : 0.12)
-                      border.width: 1; border.color: Util.alpha(tone, modelData.enabled ? 0.85 : 0.35)
-                      Text {
-                        visible: parent.width > Style.space(44)
-                        anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: Style.space(6); anchors.rightMargin: Style.space(4)
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: String(modelData.name || "Profile")
-                        color: tone
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption - 1
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                      }
-                    }
-                  }
-                }
-                // Current time needle
-                Rectangle {
-                  readonly property real frac: {
-                    var dt = new Date()
-                    return (dt.getHours() * 60 + dt.getMinutes()) / 1440.0
-                  }
-                  x: Math.round(parent.width * frac)
-                  y: -3; width: 2; height: parent.height + 6
-                  color: win.okTone
-                }
-              }
-
-              // Hour ticks
-              Item {
-                x: Style.space(14); y: Style.space(70)
-                width: parent.width - Style.space(28); height: Style.space(16)
-                Text { textFormat: Text.PlainText; x: 0; text: "00:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { textFormat: Text.PlainText; x: parent.width * 0.25 - width / 2; text: "06:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { textFormat: Text.PlainText; x: parent.width * 0.50 - width / 2; text: "12:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { textFormat: Text.PlainText; x: parent.width * 0.75 - width / 2; text: "18:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { textFormat: Text.PlainText; anchors.right: parent.right; text: "24:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-              }
-            }
-
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "WORKSPACES (P1–P6)" }
-            FlatRow {
-              topRule: false
-              title: "Scope drawer to current page"
-              subtitle: "Show only notifications from the active workspace page"
-              RectSwitch { checked: !!win.ws.currentPageOnly; onToggled: function(v) { if (win.service) win.service.setCurrentPageOnly(v) } }
-            }
-            FlatRow {
-              title: "Mute workspaces"
-              subtitle: "Silence popups and sound for specific desktop pages"
-              Row {
-                spacing: Style.space(5)
-                Repeater {
-                  model: [1, 2, 3, 4, 5, 6]
-                  delegate: Rectangle {
-                    required property int modelData
-                    readonly property bool isMuted: !!(win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0)
-                    width: Style.space(36); height: Style.space(26); radius: Style.space(5)
-                    color: isMuted ? Util.alpha(win.danger, 0.18) : win.ctrlBg
-                    border.width: 1
-                    border.color: isMuted ? win.danger : win.edge
-                    Text {
-                      anchors.centerIn: parent
-                      textFormat: Text.PlainText
-                      text: "P" + modelData
-                      color: isMuted ? win.danger : win.ink
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      font.weight: isMuted ? Font.Bold : Font.Medium
-                    }
-                    MouseArea {
-                      anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                      onClicked: if (win.service) win.service.toggleMutedPage(modelData)
-                    }
-                  }
-                }
-              }
-            }
-
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "SCHEDULED PROFILES" }
-            Repeater {
-              model: win.profiles
-              delegate: Rectangle {
-                required property var modelData
-                required property int index
-                readonly property bool isEditing: !!(win.draft && String(win.draft.id) === String(modelData.id))
-                visible: win.matchesSearch(String(modelData.name || "") + " " + String(modelData.shortcut || "") + " profile schedule")
+                id: timelineBox
+                visible: !win.searching && win.profiles.length > 0
+                readonly property var layout: Policy.timelineLanes(win.profiles)
+                readonly property int laneH: Style.space(22)
+                readonly property int laneGap: Style.space(4)
                 width: parent.width
-                height: Style.space(54)
-                radius: Style.space(6)
-                color: isEditing ? win.activeNavBg : "transparent"
-                border.width: isEditing ? 1 : 0
-                border.color: win.activeNavBorder
+                height: Style.space(16) + track.height + Style.space(6) + ticks.height + Style.space(14)
 
-                Rectangle {
-                  visible: index > 0 && !isEditing
-                  anchors.top: parent.top; width: parent.width; height: 1; color: win.hairline
-                }
-
-                Rectangle {
-                  x: Style.space(8); anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(9); height: width; radius: width / 2
-                  color: index % 2 === 0 ? win.altTone : win.accent
-                }
-
-                Column {
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(26)
-                  anchors.right: profCtrls.left; anchors.rightMargin: Style.space(12)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(2)
-                  Text {
-                    width: parent.width
-                    textFormat: Text.PlainText
-                    text: String(modelData.name || "Untitled")
-                    color: win.ink
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.body
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                  }
-                  Text {
-                    width: parent.width
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    text: {
-                      var pages = (modelData.mutedPages && modelData.mutedPages.length > 0)
-                        ? ("Workspaces " + Array.from(modelData.mutedPages).map(function(p) { return "P" + p }).join(", "))
-                        : "All workspaces"
-                      return String(modelData.start || "00:00") + " – " + String(modelData.end || "00:00") + "  ·  " + pages
-                    }
-                    color: win.muted
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                  }
-                }
-
-                Row {
-                  id: profCtrls
-                  anchors.right: parent.right; anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(8)
-
+                Item {
+                  id: track
+                  y: Style.space(16)
+                  width: parent.width
+                  height: timelineBox.layout.lanes * timelineBox.laneH + (timelineBox.layout.lanes - 1) * timelineBox.laneGap + Style.space(8)
                   Rectangle {
-                    visible: String(modelData.shortcut || "").length > 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: Style.space(24)
-                    width: scTxt.implicitWidth + Style.space(14)
-                    radius: Style.space(4)
+                    anchors.fill: parent
+                    radius: Style.space(6)
                     color: win.stageBg
-                    border.width: 1; border.color: isEditing ? win.activeNavBorder : win.edge
-                    Text {
-                      id: scTxt
-                      anchors.centerIn: parent
+                    border.width: 1
+                    border.color: win.hairline
+                  }
+                  Repeater {
+                    model: [0.25, 0.5, 0.75]
+                    delegate: Rectangle {
+                      required property real modelData
+                      x: Math.round(track.width * modelData)
+                      y: 1
+                      width: 1
+                      height: track.height - 2
+                      color: win.hairline
+                    }
+                  }
+                  Repeater {
+                    model: timelineBox.layout.items
+                    delegate: Repeater {
+                      id: laneRep
+                      required property var modelData
+                      readonly property var prof: win.profiles[modelData.index] || ({})
+                      readonly property color tone: win.profileTone(modelData.index)
+                      model: modelData.segments
+                      delegate: Rectangle {
+                        required property var modelData
+                        x: Math.round(track.width * modelData.start / 1440) + 2
+                        y: Style.space(4) + laneRep.modelData.lane * (timelineBox.laneH + timelineBox.laneGap)
+                        width: Math.max(Style.space(4), Math.round(track.width * (modelData.end - modelData.start) / 1440) - 4)
+                        height: timelineBox.laneH
+                        radius: Style.space(4)
+                        // Opaque tint so the hour gridlines never show through a span.
+                        color: Qt.tint(win.stageBg, Util.alpha(laneRep.tone, laneRep.prof.enabled ? 0.24 : 0.10))
+                        border.width: 1
+                        border.color: Util.alpha(laneRep.tone, laneRep.prof.enabled ? 0.75 : 0.3)
+                        Text {
+                          visible: parent.width > Style.space(40)
+                          anchors.fill: parent
+                          anchors.leftMargin: Style.space(7)
+                          anchors.rightMargin: Style.space(5)
+                          verticalAlignment: Text.AlignVCenter
+                          textFormat: Text.PlainText
+                          text: String(laneRep.prof.name || "Profile")
+                          color: laneRep.prof.enabled ? laneRep.tone : win.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 1
+                          font.weight: Font.DemiBold
+                          elide: Text.ElideRight
+                        }
+                      }
+                    }
+                  }
+                  // Current time needle
+                  Rectangle {
+                    readonly property real frac: {
+                      var dt = new Date(win.nowStamp)
+                      return (dt.getHours() * 60 + dt.getMinutes()) / 1440.0
+                    }
+                    x: Math.round(parent.width * frac) - 1
+                    y: -Style.space(3)
+                    width: 2
+                    height: parent.height + Style.space(6)
+                    radius: 1
+                    color: win.okTone
+                  }
+                }
+
+                Item {
+                  id: ticks
+                  anchors.top: track.bottom
+                  anchors.topMargin: Style.space(6)
+                  width: parent.width
+                  height: Style.space(14)
+                  Repeater {
+                    model: ["00:00", "06:00", "12:00", "18:00", "24:00"]
+                    delegate: Text {
+                      required property string modelData
+                      required property int index
+                      x: index === 0 ? 0 : index === 4 ? ticks.width - width : Math.round(ticks.width * index / 4 - width / 2)
                       textFormat: Text.PlainText
-                      text: String(modelData.shortcut || "")
-                      color: isEditing ? win.accent : win.muted
+                      text: modelData
+                      color: win.dim
                       font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
+                      font.pixelSize: Style.font.caption - 1
+                    }
+                  }
+                }
+              }
+
+              EmptyNote {
+                visible: win.profiles.length === 0
+                text: "No profiles yet. A profile quiets banners and sound on a schedule, like weekday evenings or deep-work mornings."
+              }
+
+              Repeater {
+                model: win.profiles
+                delegate: ListRow {
+                  id: profRow
+                  required property var modelData
+                  required property int index
+                  dot: true
+                  leadColor: win.profileTone(index)
+                  dimmed: !modelData.enabled
+                  editing: !!(win.draft && String(win.draft.id) === String(modelData.id))
+                  title: String(modelData.name || "Untitled")
+                  subtitle: {
+                    var pages = (modelData.mutedPages && modelData.mutedPages.length > 0)
+                      ? ("P" + Array.from(modelData.mutedPages).join(", P"))
+                      : "All workspaces"
+                    return String(modelData.start || "00:00") + " – " + String(modelData.end || "00:00")
+                      + "  ·  " + win.daysLabel(modelData.days) + "  ·  " + pages
+                  }
+                  searchExtra: String(modelData.shortcut || "") + " profile schedule"
+                  Row {
+                    spacing: Style.space(8)
+                    Rectangle {
+                      visible: String(modelData.shortcut || "").length > 0
+                      anchors.verticalCenter: parent.verticalCenter
+                      height: Style.space(24)
+                      width: Math.min(scTxt.implicitWidth, Style.space(140)) + Style.space(14)
+                      radius: Style.space(4)
+                      color: win.stageBg
+                      border.width: 1
+                      border.color: win.edge
+                      Text {
+                        id: scTxt
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, Style.space(140))
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: String(modelData.shortcut || "")
+                        color: win.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+                    ActionBtn {
+                      anchors.verticalCenter: parent.verticalCenter
+                      label: profRow.editing ? "Done" : "Edit"
+                      primary: profRow.editing
+                      onClicked: if (profRow.editing) win.draft = null; else win.editProfile(profRow.modelData)
+                    }
+                    RectSwitch {
+                      anchors.verticalCenter: parent.verticalCenter
+                      checked: !!modelData.enabled
+                      Accessible.role: Accessible.CheckBox
+                      Accessible.name: String(modelData.name || "Profile")
+                      onToggled: if (win.service) win.service.toggleProfile(String(modelData.id))
+                    }
+                  }
+                }
+              }
+            }
+            // Inline profile editor, under the list it edits.
+            Item { visible: win.draft !== null; width: 1; height: Style.space(12) }
+            Card {
+              id: profileEditorCard
+              visible: win.draft !== null
+              emphasized: true
+              StepHeader {
+                title: win.draft && !win.draft.isNew ? "Edit profile" : "New profile"
+                hint: "Quiet banners and sound on these days and hours. Higher priority wins when profiles overlap."
+              }
+              Row {
+                width: parent.width
+                spacing: Style.space(20)
+                readonly property real colW: (width - Style.space(20)) / 2
+
+                // Left column
+                Column {
+                  width: parent.colW
+                  spacing: Style.space(10)
+
+                  Column {
+                    width: parent.width; spacing: Style.space(4)
+                    Text { textFormat: Text.PlainText; text: "Name"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    BoundInput {
+                      width: parent.width
+                      boundText: win.draft ? String(win.draft.name || "") : ""
+                      placeholder: "Focus Profile"
+                      onEdited: function(v) { if (win.draft) win.draft.name = v }
+                      onCommitted: function(v) { if (win.draft) win.draft.name = v }
+                    }
+                  }
+
+                  Column {
+                    width: parent.width; spacing: Style.space(4)
+                    Text { textFormat: Text.PlainText; text: "Active days"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Row {
+                      width: parent.width; spacing: Style.space(4)
+                      Repeater {
+                        model: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+                        delegate: Rectangle {
+                          required property string modelData
+                          required property int index
+                          readonly property bool on: !!(win.draft && win.draft.days && win.draft.days.indexOf(index) >= 0)
+                          width: (parent.width - Style.space(24)) / 7
+                          height: Style.space(26); radius: Style.space(5)
+                          color: on ? win.activeNavBg : win.stageBg
+                          border.width: 1; border.color: on ? win.activeNavBorder : win.edge
+                          Text {
+                            anchors.centerIn: parent; textFormat: Text.PlainText; text: modelData
+                            color: on ? win.accent : win.muted
+                            font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: on ? Font.DemiBold : Font.Normal
+                          }
+                          MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                              if (!win.draft) return
+                              var d2 = Object.assign({}, win.draft)
+                              var arr = Array.from(d2.days || [])
+                              var pos = arr.indexOf(index)
+                              if (pos >= 0) arr.splice(pos, 1); else arr.push(index)
+                              arr.sort()
+                              d2.days = arr
+                              win.draft = d2
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  Row {
+                    width: parent.width; spacing: Style.space(8)
+                    Column {
+                      width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
+                      Text { textFormat: Text.PlainText; text: "Starts (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      BoundInput {
+                        width: parent.width
+                        boundText: win.draft ? String(win.draft.start || "09:00") : ""
+                        onEdited: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.start = v; win.draft = d2 } }
+                        onCommitted: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.start = v; win.draft = d2 } }
+                      }
+                    }
+                    Text { textFormat: Text.PlainText; anchors.bottom: parent.bottom; bottomPadding: Style.space(6); text: "→"; color: win.muted; font.family: Style.font.family }
+                    Column {
+                      width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
+                      Text { textFormat: Text.PlainText; text: "Ends (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      BoundInput {
+                        width: parent.width
+                        boundText: win.draft ? String(win.draft.end || "12:00") : ""
+                        onEdited: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.end = v; win.draft = d2 } }
+                        onCommitted: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.end = v; win.draft = d2 } }
+                      }
+                    }
+                  }
+
+                  Column {
+                    width: parent.width; spacing: Style.space(4)
+                    Text { textFormat: Text.PlainText; text: "Shortcut key (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    BoundInput {
+                      width: parent.width
+                      boundText: win.draft ? String(win.draft.shortcut || "") : ""
+                      placeholder: "e.g. SUPER + ALT + 1"
+                      textColor: win.accent
+                      onEdited: function(v) { if (win.draft) win.draft.shortcut = v }
+                      onCommitted: function(v) { if (win.draft) win.draft.shortcut = v }
+                    }
+                  }
+                }
+
+                // Right column
+                Column {
+                  width: parent.colW
+                  spacing: Style.space(10)
+
+                  Item {
+                    width: parent.width; height: Style.space(26)
+                    Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute banners"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+                    RectSwitch {
+                      anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                      checked: !!(win.draft && win.draft.muteBanners)
+                      onToggled: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.muteBanners = v; win.draft = d2 } }
+                    }
+                  }
+                  Item {
+                    width: parent.width; height: Style.space(26)
+                    Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute sound"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+                    RectSwitch {
+                      anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                      checked: !!(win.draft && win.draft.muteSound)
+                      onToggled: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.muteSound = v; win.draft = d2 } }
+                    }
+                  }
+
+                  Column {
+                    width: parent.width; spacing: Style.space(4)
+                    Text { textFormat: Text.PlainText; text: "Target workspaces (empty = all)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Row {
+                      width: parent.width; spacing: Style.space(4)
+                      Repeater {
+                        model: [1, 2, 3, 4, 5, 6]
+                        delegate: Rectangle {
+                          required property int modelData
+                          readonly property bool on: !!(win.draft && win.draft.mutedPages && win.draft.mutedPages.indexOf(modelData) >= 0)
+                          width: (parent.width - Style.space(20)) / 6
+                          height: Style.space(26); radius: Style.space(5)
+                          color: on ? win.activeNavBg : win.stageBg
+                          border.width: 1; border.color: on ? win.activeNavBorder : win.edge
+                          Text {
+                            anchors.centerIn: parent; textFormat: Text.PlainText; text: "P" + modelData
+                            color: on ? win.accent : win.muted
+                            font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: on ? Font.DemiBold : Font.Normal
+                          }
+                          MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                              if (!win.draft) return
+                              var d2 = Object.assign({}, win.draft)
+                              var arr = Array.from(d2.mutedPages || [])
+                              var pos = arr.indexOf(modelData)
+                              if (pos >= 0) arr.splice(pos, 1); else arr.push(modelData)
+                              arr.sort()
+                              d2.mutedPages = arr
+                              win.draft = d2
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  Column {
+                    width: parent.width; spacing: Style.space(4)
+                    Text { textFormat: Text.PlainText; text: "Allowed apps (comma-separated)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    BoundInput {
+                      width: parent.width
+                      boundText: win.draft && win.draft.allowApps ? Array.from(win.draft.allowApps).join(", ") : ""
+                      placeholder: "cursor, slack"
+                      onEdited: function(v) {
+                        if (!win.draft) return
+                        win.draft.allowApps = v.split(",").map(function(s) { return s.trim() }).filter(Boolean)
+                      }
+                      onCommitted: function(v) {
+                        if (!win.draft) return
+                        win.draft.allowApps = v.split(",").map(function(s) { return s.trim() }).filter(Boolean)
+                      }
+                    }
+                  }
+
+                  Item {
+                    width: parent.width; height: Style.space(28)
+                    Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.right: prioStepper.left; anchors.rightMargin: Style.space(8); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: "Priority"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    StepperBox {
+                      id: prioStepper
+                      anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                      value: win.draft && win.draft.priority !== undefined ? Number(win.draft.priority) : 10
+                      minVal: -999; maxVal: 999; step: 5
+                      onChanged: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.priority = v; win.draft = d2 } }
+                    }
+                  }
+                }
+              }
+
+              // Editor footer
+              Rectangle { width: parent.width; height: 1; color: win.hairline }
+              Item {
+                width: parent.width; height: Style.space(30)
+                Text {
+                  anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: win.draftTimeValid ? "" : "Enter valid HH:MM start & end times (must differ)"
+                  color: !win.draftTimeValid ? win.danger : win.muted
+                  font.family: Style.font.family; font.pixelSize: Style.font.caption
+                }
+                Row {
+                  anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(8)
+                  ActionBtn {
+                    visible: !!(win.draft && !win.draft.isNew)
+                    label: "Delete"; dangerTone: true
+                    onClicked: {
+                      if (win.service && win.draft) win.service.commitProfile(win.draft.id, null)
+                      win.draft = null
                     }
                   }
                   ActionBtn {
-                    anchors.verticalCenter: parent.verticalCenter
-                    label: isEditing ? "Done" : "Edit"
-                    primary: isEditing
-                    onClicked: if (isEditing) win.draft = null; else win.editProfile(modelData)
+                    label: "Cancel"
+                    onClicked: win.draft = null
                   }
-                  RectSwitch {
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: !!modelData.enabled
-                    onToggled: if (win.service) win.service.toggleProfile(String(modelData.id))
+                  ActionBtn {
+                    label: "Save profile"; primary: true
+                    interactive: win.draftTimeValid
+                    onClicked: {
+                      if (win.service && win.draft && win.draftTimeValid) {
+                        var p = Object.assign({}, win.draft)
+                        delete p.isNew
+                        if (!String(p.name || "").trim()) p.name = "Focus Profile"
+                        win.service.upsertProfile(p)
+                      }
+                      win.draft = null
+                    }
                   }
                 }
               }
             }
 
-            // Inline 2-column Profile Editor
-            Rectangle {
-              id: profileEditorCard
-              visible: win.draft !== null
-              width: parent.width
-              height: edInner.implicitHeight + Style.space(28)
-              radius: Style.space(6)
-              color: win.cardBg
-              border.width: 1
-              border.color: win.activeNavBorder
-
-              Column {
-                id: edInner
-                x: Style.space(16); y: Style.space(14)
-                width: parent.width - Style.space(32)
-                spacing: Style.space(14)
-
+            Section {
+              title: "Workspaces"
+              hint: "Pages P1–P6 of the bar's workspace switcher"
+              FlatRow {
+                title: "Scope drawer to current page"
+                subtitle: "Show only notifications from the active workspace page"
+                RectSwitch { checked: !!win.ws.currentPageOnly; onToggled: function(v) { if (win.service) win.service.setCurrentPageOnly(v) } }
+              }
+              FlatRow {
+                title: "Mute workspaces"
+                subtitle: "Silence banners and sound on these pages"
                 Row {
-                  width: parent.width
-                  spacing: Style.space(20)
-                  readonly property real colW: (width - Style.space(20)) / 2
-
-                  // Left column
-                  Column {
-                    width: parent.colW
-                    spacing: Style.space(10)
-
-                    Column {
-                      width: parent.width; spacing: Style.space(4)
-                      Text { textFormat: Text.PlainText; text: "Name"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      BoundInput {
-                        width: parent.width
-                        boundText: win.draft ? String(win.draft.name || "") : ""
-                        placeholder: "Focus Profile"
-                        onEdited: function(v) { if (win.draft) win.draft.name = v }
-                        onCommitted: function(v) { if (win.draft) win.draft.name = v }
+                  spacing: Style.space(5)
+                  Repeater {
+                    model: [1, 2, 3, 4, 5, 6]
+                    delegate: Rectangle {
+                      required property int modelData
+                      readonly property bool isMuted: !!(win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0)
+                      width: Style.space(34); height: Style.space(28); radius: Style.space(5)
+                      color: isMuted ? Util.alpha(win.danger, 0.16) : pgArea.containsMouse ? Util.alpha(win.ink, 0.11) : win.ctrlBg
+                      border.width: 1
+                      border.color: isMuted ? Util.alpha(win.danger, 0.7) : win.edge
+                      Accessible.role: Accessible.CheckBox
+                      Accessible.name: "Mute P" + modelData
+                      Accessible.checked: isMuted
+                      Text {
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "P" + modelData
+                        color: isMuted ? win.danger : win.ink
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.weight: isMuted ? Font.Bold : Font.Medium
                       }
-                    }
-
-                    Column {
-                      width: parent.width; spacing: Style.space(4)
-                      Text { textFormat: Text.PlainText; text: "Active days"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      Row {
-                        width: parent.width; spacing: Style.space(4)
-                        Repeater {
-                          model: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-                          delegate: Rectangle {
-                            required property string modelData
-                            required property int index
-                            readonly property bool on: !!(win.draft && win.draft.days && win.draft.days.indexOf(index) >= 0)
-                            width: (parent.width - Style.space(24)) / 7
-                            height: Style.space(26); radius: Style.space(5)
-                            color: on ? win.activeNavBg : win.stageBg
-                            border.width: 1; border.color: on ? win.activeNavBorder : win.edge
-                            Text {
-                              anchors.centerIn: parent; textFormat: Text.PlainText; text: modelData
-                              color: on ? win.accent : win.muted
-                              font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: on ? Font.DemiBold : Font.Normal
-                            }
-                            MouseArea {
-                              anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                              onClicked: {
-                                if (!win.draft) return
-                                var d2 = Object.assign({}, win.draft)
-                                var arr = Array.from(d2.days || [])
-                                var pos = arr.indexOf(index)
-                                if (pos >= 0) arr.splice(pos, 1); else arr.push(index)
-                                arr.sort()
-                                d2.days = arr
-                                win.draft = d2
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-
-                    Row {
-                      width: parent.width; spacing: Style.space(8)
-                      Column {
-                        width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
-                        Text { textFormat: Text.PlainText; text: "Starts (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                        BoundInput {
-                          width: parent.width
-                          boundText: win.draft ? String(win.draft.start || "09:00") : ""
-                          onEdited: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.start = v; win.draft = d2 } }
-                          onCommitted: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.start = v; win.draft = d2 } }
-                        }
-                      }
-                      Text { textFormat: Text.PlainText; anchors.bottom: parent.bottom; bottomPadding: Style.space(6); text: "→"; color: win.muted; font.family: Style.font.family }
-                      Column {
-                        width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
-                        Text { textFormat: Text.PlainText; text: "Ends (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                        BoundInput {
-                          width: parent.width
-                          boundText: win.draft ? String(win.draft.end || "12:00") : ""
-                          onEdited: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.end = v; win.draft = d2 } }
-                          onCommitted: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.end = v; win.draft = d2 } }
-                        }
-                      }
-                    }
-
-                    Column {
-                      width: parent.width; spacing: Style.space(4)
-                      Text { textFormat: Text.PlainText; text: "Shortcut key (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      BoundInput {
-                        width: parent.width
-                        boundText: win.draft ? String(win.draft.shortcut || "") : ""
-                        placeholder: "e.g. SUPER + ALT + 1"
-                        textColor: win.accent
-                        onEdited: function(v) { if (win.draft) win.draft.shortcut = v }
-                        onCommitted: function(v) { if (win.draft) win.draft.shortcut = v }
-                      }
-                    }
-                  }
-
-                  // Right column
-                  Column {
-                    width: parent.colW
-                    spacing: Style.space(10)
-
-                    Item {
-                      width: parent.width; height: Style.space(26)
-                      Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute popups"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-                      RectSwitch {
-                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        checked: !!(win.draft && win.draft.muteBanners)
-                        onToggled: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.muteBanners = v; win.draft = d2 } }
-                      }
-                    }
-                    Item {
-                      width: parent.width; height: Style.space(26)
-                      Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute sound"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-                      RectSwitch {
-                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        checked: !!(win.draft && win.draft.muteSound)
-                        onToggled: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.muteSound = v; win.draft = d2 } }
-                      }
-                    }
-
-                    Column {
-                      width: parent.width; spacing: Style.space(4)
-                      Text { textFormat: Text.PlainText; text: "Target workspaces (empty = all)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      Row {
-                        width: parent.width; spacing: Style.space(4)
-                        Repeater {
-                          model: [1, 2, 3, 4, 5, 6]
-                          delegate: Rectangle {
-                            required property int modelData
-                            readonly property bool on: !!(win.draft && win.draft.mutedPages && win.draft.mutedPages.indexOf(modelData) >= 0)
-                            width: (parent.width - Style.space(20)) / 6
-                            height: Style.space(26); radius: Style.space(5)
-                            color: on ? win.activeNavBg : win.stageBg
-                            border.width: 1; border.color: on ? win.activeNavBorder : win.edge
-                            Text {
-                              anchors.centerIn: parent; textFormat: Text.PlainText; text: "P" + modelData
-                              color: on ? win.accent : win.muted
-                              font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: on ? Font.DemiBold : Font.Normal
-                            }
-                            MouseArea {
-                              anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                              onClicked: {
-                                if (!win.draft) return
-                                var d2 = Object.assign({}, win.draft)
-                                var arr = Array.from(d2.mutedPages || [])
-                                var pos = arr.indexOf(modelData)
-                                if (pos >= 0) arr.splice(pos, 1); else arr.push(modelData)
-                                arr.sort()
-                                d2.mutedPages = arr
-                                win.draft = d2
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-
-                    Column {
-                      width: parent.width; spacing: Style.space(4)
-                      Text { textFormat: Text.PlainText; text: "Allowed apps (comma-separated)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      BoundInput {
-                        width: parent.width
-                        boundText: win.draft && win.draft.allowApps ? Array.from(win.draft.allowApps).join(", ") : ""
-                        placeholder: "cursor, slack"
-                        onEdited: function(v) {
-                          if (!win.draft) return
-                          win.draft.allowApps = v.split(",").map(function(s) { return s.trim() }).filter(Boolean)
-                        }
-                        onCommitted: function(v) {
-                          if (!win.draft) return
-                          win.draft.allowApps = v.split(",").map(function(s) { return s.trim() }).filter(Boolean)
-                        }
-                      }
-                    }
-
-                    Item {
-                      width: parent.width; height: Style.space(28)
-                      Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Priority (higher wins overlap)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      StepperBox {
-                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        value: win.draft && win.draft.priority !== undefined ? Number(win.draft.priority) : 10
-                        minVal: -999; maxVal: 999; step: 5
-                        onChanged: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.priority = v; win.draft = d2 } }
-                      }
-                    }
-                  }
-                }
-
-                // Editor footer
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
-                Item {
-                  width: parent.width; height: Style.space(30)
-                  Text {
-                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: !win.draftTimeValid
-                      ? "Enter valid HH:MM start & end times (must differ)"
-                      : ("Priority " + (win.draft && win.draft.priority !== undefined ? Number(win.draft.priority) : 10))
-                    color: !win.draftTimeValid ? win.danger : win.muted
-                    font.family: Style.font.family; font.pixelSize: Style.font.caption
-                  }
-                  Row {
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(8)
-                    ActionBtn {
-                      visible: !!(win.draft && !win.draft.isNew)
-                      label: "Delete"; dangerTone: true
-                      onClicked: {
-                        if (win.service && win.draft) win.service.commitProfile(win.draft.id, null)
-                        win.draft = null
-                      }
-                    }
-                    ActionBtn {
-                      label: "Cancel"
-                      onClicked: win.draft = null
-                    }
-                    ActionBtn {
-                      label: "Save profile"; primary: true
-                      interactive: win.draftTimeValid
-                      onClicked: {
-                        if (win.service && win.draft && win.draftTimeValid) {
-                          var p = Object.assign({}, win.draft)
-                          delete p.isNew
-                          if (!String(p.name || "").trim()) p.name = "Focus Profile"
-                          win.service.upsertProfile(p)
-                        }
-                        win.draft = null
+                      MouseArea {
+                        id: pgArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: if (win.service) win.service.toggleMutedPage(modelData)
                       }
                     }
                   }
@@ -2664,46 +3087,47 @@ FloatingWindow {
             visible: win.activePane === "apps"
             width: parent.width
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "DETECTED & CONFIGURED APPS" }
-            Text {
-              visible: !win.service || !win.service.knownApps || win.service.knownApps.length === 0
-              textFormat: Text.PlainText
-              text: "No apps seen yet. Click Test Alert or wait for notifications to configure per-app rules."
-              color: win.muted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              topPadding: Style.space(8)
-            }
-
-            Repeater {
-              model: win.service ? win.service.knownApps : []
-              delegate: FlatRow {
-                required property var modelData
-                required property int index
-                readonly property string appKey: String(modelData.appKey || "")
-                readonly property string appName: String(modelData.appName || appKey)
-                readonly property var rule: win.service && win.service.policy && win.service.policy.apps ? (win.service.policy.apps[appKey] || {}) : ({})
-                readonly property bool isMuted: !!(rule.muteBanners || rule.muteSound)
-                readonly property bool isAllowed: !!(win.service && win.service.policy && win.service.policy.globalMute && win.service.policy.globalMute.allowApps && win.service.policy.globalMute.allowApps.indexOf(appKey) >= 0)
-                topRule: index > 0
-                title: appName
-                subtitle: isMuted ? "Muted (banners & sound off)" : (rule.coalesce === "latest" ? "Coalescing updates into latest card" : "Stacking notifications individually")
-                Row {
-                  spacing: Style.space(8)
-                  ActionBtn {
-                    label: isAllowed ? "Allowed in Focus" : "Allow in Focus"
-                    accentTone: isAllowed
-                    onClicked: if (win.service) win.service.toggleGlobalAllowApp(appKey)
-                  }
-                  SegControl {
-                    options: ["Stack", "Coalesce"]
-                    current: rule.coalesce === "latest" ? "Coalesce" : "Stack"
-                    onPicked: function(v) { if (win.service) win.service.setAppCoalesce(appKey, appName, v === "Coalesce" ? "latest" : "stack") }
-                  }
-                  RectSwitch {
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: !isMuted
-                    onToggled: function(v) { if (win.service) win.service.setAppMute(appKey, appName, !v, !v, v ? "none" : "forever") }
+            Section {
+              first: true
+              title: "Apps"
+              count: win.service && win.service.knownApps && win.service.knownApps.length > 0 ? String(win.service.knownApps.length) : ""
+              hint: "Mute an app, let it through Focus, or fold its updates into one card"
+              keywords: "apps rules mute coalesce stack allow focus"
+              EmptyNote {
+                visible: !win.service || !win.service.knownApps || win.service.knownApps.length === 0
+                text: "No apps seen yet. Send a Test Alert or wait for a notification, and each app gets its own row here."
+              }
+              Repeater {
+                model: win.service ? win.service.knownApps : []
+                delegate: FlatRow {
+                  required property var modelData
+                  readonly property string appKey: String(modelData.appKey || "")
+                  readonly property string appName: String(modelData.appName || appKey)
+                  readonly property var rule: win.service && win.service.policy && win.service.policy.apps ? (win.service.policy.apps[appKey] || {}) : ({})
+                  readonly property bool isMuted: !!(rule.muteBanners || rule.muteSound)
+                  readonly property bool isAllowed: !!(win.service && win.service.policy && win.service.policy.globalMute && win.service.policy.globalMute.allowApps && win.service.policy.globalMute.allowApps.indexOf(appKey) >= 0)
+                  title: appName
+                  subtitle: isMuted ? "Muted · no banners or sound" : (rule.coalesce === "latest" ? "Updates fold into the latest card" : "Each notification gets its own card")
+                  dimmed: isMuted
+                  Row {
+                    spacing: Style.space(8)
+                    ActionBtn {
+                      label: isAllowed ? "Allowed in Focus" : "Allow in Focus"
+                      accentTone: isAllowed
+                      onClicked: if (win.service) win.service.toggleGlobalAllowApp(appKey)
+                    }
+                    SegControl {
+                      options: ["Stack", "Coalesce"]
+                      current: rule.coalesce === "latest" ? "Coalesce" : "Stack"
+                      onPicked: function(v) { if (win.service) win.service.setAppCoalesce(appKey, appName, v === "Coalesce" ? "latest" : "stack") }
+                    }
+                    RectSwitch {
+                      anchors.verticalCenter: parent.verticalCenter
+                      checked: !isMuted
+                      Accessible.role: Accessible.CheckBox
+                      Accessible.name: appName
+                      onToggled: function(v) { if (win.service) win.service.setAppMute(appKey, appName, !v, !v, v ? "none" : "forever") }
+                    }
                   }
                 }
               }
@@ -2715,63 +3139,49 @@ FloatingWindow {
             visible: win.activePane === "webhooks"
             width: parent.width
 
-            // Status card: listener, public access through Tailscale Funnel, and the address
-            // copied into every webhook URL. Each row says what is happening in plain words.
-            Rectangle {
-              visible: win.searchQuery.trim().length === 0 || win.matchesSearch("listener tailscale funnel public address base url internet")
-              width: parent.width
-              height: hookStageCol.implicitHeight + Style.space(8)
-              radius: Style.space(8)
-              color: win.stageBg
-              border.width: 1
-              border.color: win.edge
-
-              Column {
-                id: hookStageCol
-                x: Style.space(16); y: Style.space(4)
-                width: parent.width - Style.space(32)
-
-                StatusRow {
-                  topRule: false
-                  tone: win.webhookStatus.socketActive ? win.okTone : win.dim
-                  title: "Webhook listener"
-                  subtitle: win.webhookStatus.socketActive
-                    ? "On · listening on 127.0.0.1:" + Number(win.webhookStatus.port || 8787) + ". It uses no memory until a request arrives."
-                    : "Off · nothing is listening, so webhooks can't reach this computer."
-                  RectSwitch {
-                    checked: !!(win.service && win.service.webhooksEnabled)
-                    onToggled: function(v) { if (win.service) win.service.setWebhooksEnabled(v) }
-                    Accessible.role: Accessible.CheckBox
-                    Accessible.name: "Webhook listener"
-                  }
+            // Two steps, top to bottom: is the listener on, and can the internet
+            // reach it. The address override is tucked into Advanced address.
+            Section {
+              first: true
+              title: "Connection"
+              keywords: "listener tailscale funnel public address base url internet advanced"
+              StatusRow {
+                tone: win.webhookStatus.socketActive ? win.okTone : win.dim
+                title: "Webhook listener"
+                subtitle: win.webhookStatus.socketActive
+                  ? "On · listening on 127.0.0.1:" + Number(win.webhookStatus.port || 8787) + ". Uses no memory until a request arrives."
+                  : "Off · webhooks can't reach this computer."
+                RectSwitch {
+                  checked: !!(win.service && win.service.webhooksEnabled)
+                  onToggled: function(v) { if (win.service) win.service.setWebhooksEnabled(v) }
+                  Accessible.role: Accessible.CheckBox
+                  Accessible.name: "Webhook listener"
                 }
+              }
 
-                StatusRow {
-                  tone: win.funnelOn ? win.okTone : win.webhookStatus.tailscaleRunning ? win.dim : win.warnTone
-                  title: "Public access (Tailscale Funnel)"
-                  subtitle: win.funnelSubtitle
-                  Row {
-                    spacing: Style.space(8)
-                    ActionBtn {
-                      visible: !win.funnelOn
-                      label: win.service && win.service.funnelBusy ? "Starting…" : "Start Tailscale Funnel"
-                      glyph: "\u{f0318}" // md-earth
-                      primary: true
-                      interactive: !!win.service && !win.service.funnelBusy
-                      onClicked: win.service.startFunnel()
-                    }
-                    ActionBtn {
-                      visible: win.funnelOn
-                      label: win.service && win.service.funnelBusy ? "Stopping…" : "Stop Funnel"
-                      interactive: !!win.service && !win.service.funnelBusy
-                      onClicked: win.service.stopFunnel()
-                    }
-                  }
+              StatusRow {
+                tone: win.funnelOn ? win.okTone : win.webhookStatus.tailscaleRunning ? win.dim : win.warnTone
+                title: "Public access (Tailscale Funnel)"
+                subtitle: win.funnelOn ? "On · services on the internet can reach your webhooks at" : win.funnelSubtitle
+                detail: win.funnelOn ? String(win.webhookStatus.funnelUrl || win.webhookStatus.suggestedBaseUrl || "") : ""
+                ActionBtn {
+                  label: win.funnelOn
+                    ? (win.service && win.service.funnelBusy ? "Stopping…" : "Stop Funnel")
+                    : (win.service && win.service.funnelBusy ? "Starting…" : "Start Funnel")
+                  glyph: win.funnelOn ? "" : "\u{f0318}" // md-earth
+                  primary: !win.funnelOn
+                  interactive: !!win.service && !win.service.funnelBusy
+                  onClicked: win.funnelOn ? win.service.stopFunnel() : win.service.startFunnel()
                 }
+              }
 
-                // What went wrong and how to fix it, right under the button that failed.
+              // What went wrong and how to fix it, right under the button that failed.
+              Item {
+                visible: win.funnelProblem.length > 0
+                width: parent.width
+                height: funnelProblemBox.height + Style.space(14)
                 Rectangle {
-                  visible: win.funnelProblem.length > 0
+                  id: funnelProblemBox
                   width: parent.width
                   height: funnelProblemCol.implicitHeight + Style.space(20)
                   radius: Style.space(6)
@@ -2811,178 +3221,139 @@ FloatingWindow {
                     }
                   }
                 }
+              }
 
-                StatusRow {
-                  tone: win.addressPublic ? win.okTone : win.dim
-                  title: "Webhook address"
-                  subtitle: String(win.webhooksCfg.baseUrl || "").length > 0
-                    ? "Goes in front of /hooks/<token> in every webhook URL you copy."
-                    : "Automatic. Goes in front of /hooks/<token> in every webhook URL you copy."
+              DisclosureRow {
+                title: "Advanced address"
+                subtitle: win.hookAddressSummary
+                open: win.hookAdvancedOpen
+                onToggled: win.hookAdvancedChoice = !win.hookAdvancedOpen
+              }
+
+              Column {
+                // Searchable, so "base url" keeps the Connection section in results.
+                readonly property string searchText: win.hookAdvancedSearch
+                visible: win.hookAdvancedOpen
+                width: parent.width
+                spacing: Style.space(10)
+                bottomPadding: Style.space(16)
+                Column {
+                  width: parent.width
+                  spacing: Style.space(4)
+                  FieldLabel {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: "Custom base URL · goes in front of /hooks/<token> in every webhook URL you copy. Leave empty for automatic."
+                  }
                   BoundInput {
-                    width: Style.space(300)
+                    width: parent.width
                     boundText: String(win.webhooksCfg.baseUrl || "")
-                    placeholder: win.effectiveWebhookBaseUrl()
+                    placeholder: String(win.webhookStatus.suggestedBaseUrl || win.effectiveWebhookBaseUrl())
                     textColor: win.accent
                     onCommitted: function(v) { if (win.service) win.service.setWebhookBaseUrl(v) }
                   }
                 }
-
-                Item {
+                Flow {
                   width: parent.width
-                  height: Style.space(40)
-                  Row {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(8)
-                    ActionBtn {
-                      visible: win.funnelOn && String(win.webhooksCfg.baseUrl || "") !== String(win.webhookStatus.funnelUrl || "")
-                      label: "Use Funnel address"
-                      accentTone: true
-                      onClicked: win.service.setWebhookBaseUrl(String(win.webhookStatus.funnelUrl))
-                    }
-                    ActionBtn {
-                      visible: String(win.webhooksCfg.baseUrl || "").length > 0
-                        && String(win.webhooksCfg.baseUrl) !== String(win.webhookStatus.suggestedBaseUrl || "")
-                      label: "Reset to automatic"
-                      onClicked: win.service.setWebhookBaseUrl("")
-                    }
+                  spacing: Style.space(8)
+                  ActionBtn {
+                    visible: win.funnelOn && String(win.webhooksCfg.baseUrl || "") !== String(win.webhookStatus.funnelUrl || "")
+                    label: "Use Funnel address"
+                    onClicked: win.service.setWebhookBaseUrl(String(win.webhookStatus.funnelUrl))
                   }
                   ActionBtn {
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
+                    visible: String(win.webhooksCfg.baseUrl || "").length > 0
+                    label: "Reset to automatic"
+                    onClicked: win.service.setWebhookBaseUrl("")
+                  }
+                  ActionBtn {
                     label: "Check again"
                     glyph: "\u{f0450}" // md-refresh
                     onClicked: if (win.service) win.service.refreshWebhookStatus()
                   }
                 }
+              }
 
-                Text {
-                  visible: !!(win.service && win.service.webhookError && win.service.webhookError.length > 0)
-                  width: parent.width
-                  wrapMode: Text.Wrap
-                  textFormat: Text.PlainText
-                  text: win.service ? String(win.service.webhookError || "") : ""
-                  color: win.danger
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  bottomPadding: Style.space(10)
-                }
+              Text {
+                visible: !!(win.service && win.service.webhookError && win.service.webhookError.length > 0)
+                width: parent.width
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: win.service ? String(win.service.webhookError || "") : ""
+                color: win.danger
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                topPadding: Style.space(4)
+                bottomPadding: Style.space(12)
               }
             }
 
-            Item {
-              visible: win.searchQuery.trim().length === 0
-              width: parent.width
-              height: Style.space(56)
-              Kicker {
-                anchors.left: parent.left
-                anchors.bottom: parent.bottom
-                text: "YOUR WEBHOOKS (" + win.webhookItems.length + ")"
-              }
-              ActionBtn {
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: Style.space(4)
+            Section {
+              title: "Your webhooks"
+              count: win.webhookItems.length > 0 ? String(win.webhookItems.length) : ""
+              keywords: "webhook new"
+              headerActions: ActionBtn {
                 label: "New webhook"
                 glyph: "\u{f0415}" // md-plus
                 primary: true
                 onClicked: win.createNewWebhook()
               }
-            }
-            Text {
-              visible: win.webhookItems.length === 0
-              width: parent.width
-              wrapMode: Text.Wrap
-              textFormat: Text.PlainText
-              text: "No webhooks yet. Create one to get a private URL, send a test request to it, then pick which fields become the notification."
-              color: win.muted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              topPadding: Style.space(6)
-              bottomPadding: Style.space(10)
-            }
-
-            Repeater {
-              model: win.webhookItems
-              delegate: Rectangle {
-                required property var modelData
-                required property int index
-                readonly property bool isEditing: !!(win.hookDraft && win.hookDraft.id === String(modelData.id))
-                visible: win.matchesSearch(String(modelData.name || "") + " " + String(modelData.authMode || "") + " webhook")
-                width: parent.width
-                height: Style.space(56)
-                radius: Style.space(6)
-                color: isEditing ? win.activeNavBg : "transparent"
-                border.width: isEditing ? 1 : 0
-                border.color: win.activeNavBorder
-
-                Rectangle { visible: index > 0 && !isEditing; anchors.top: parent.top; width: parent.width; height: 1; color: win.hairline }
-
-                Column {
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(8)
-                  anchors.right: hookCtrls.left; anchors.rightMargin: Style.space(12)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(2)
-                  Text {
-                    width: parent.width; textFormat: Text.PlainText; elide: Text.ElideRight
-                    text: String(modelData.name || "Webhook")
-                    color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.body; font.weight: Font.DemiBold
-                  }
-                  Text {
-                    width: parent.width; textFormat: Text.PlainText; elide: Text.ElideRight
-                    text: (modelData.authMode === "header" ? "Secret header" : modelData.authMode === "hmac" ? "Signed (HMAC)" : "No secret")
-                      + "  ·  " + Number(modelData.deliveryCount || 0) + " delivered"
-                    color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
-                  }
-                }
-
-                Row {
-                  id: hookCtrls
-                  anchors.right: parent.right; anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(8)
-                  ActionBtn {
-                    label: "Copy URL"
-                    onClicked: {
-                      if (win.service) win.service.copyText(win.webhookFullUrl(modelData.token))
-                      win.testAlertNotice = "Webhook URL copied"
-                      noticeTimer.restart()
+              EmptyNote {
+                visible: win.webhookItems.length === 0
+                text: "No webhooks yet. Create one to get a private URL, send a test request to it, then pick which fields become the notification."
+              }
+              Repeater {
+                model: win.webhookItems
+                delegate: ListRow {
+                  id: hookRow
+                  required property var modelData
+                  editing: !!(win.hookDraft && win.hookDraft.id === String(modelData.id))
+                  dimmed: modelData.enabled === false
+                  title: String(modelData.name || "Webhook")
+                  subtitle: (modelData.authMode === "header" ? "Secret header" : modelData.authMode === "hmac" ? "Signed (HMAC)" : "No secret")
+                    + "  ·  " + Number(modelData.deliveryCount || 0) + " delivered"
+                  searchExtra: String(modelData.authMode || "") + " webhook"
+                  Row {
+                    spacing: Style.space(8)
+                    ActionBtn {
+                      label: "Copy URL"
+                      onClicked: {
+                        if (win.service) win.service.copyText(win.webhookFullUrl(hookRow.modelData.token))
+                        win.testAlertNotice = "Webhook URL copied"
+                        noticeTimer.restart()
+                      }
                     }
-                  }
-                  ActionBtn {
-                    label: isEditing ? "Done" : "Edit"
-                    primary: isEditing
-                    onClicked: if (isEditing) win.closeHookEditor(); else win.editWebhook(modelData)
-                  }
-                  RectSwitch {
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: modelData.enabled !== false
-                    onToggled: function(v) { if (win.service) win.service.upsertWebhook({ id: modelData.id, enabled: v }) }
+                    ActionBtn {
+                      label: hookRow.editing ? "Done" : "Edit"
+                      primary: hookRow.editing
+                      onClicked: if (hookRow.editing) win.closeHookEditor(); else win.editWebhook(hookRow.modelData)
+                    }
+                    RectSwitch {
+                      anchors.verticalCenter: parent.verticalCenter
+                      checked: hookRow.modelData.enabled !== false
+                      Accessible.role: Accessible.CheckBox
+                      Accessible.name: String(hookRow.modelData.name || "Webhook")
+                      onToggled: function(v) { if (win.service) win.service.upsertWebhook({ id: hookRow.modelData.id, enabled: v }) }
+                    }
                   }
                 }
               }
             }
-
-            // Inline Make.com-style Webhook Editor
-            Rectangle {
+            // Inline webhook editor in three steps.
+            Item { visible: win.hookDraft !== null; width: 1; height: Style.space(12) }
+            Card {
               id: webhookEditorCard
               visible: win.hookDraft !== null
-              width: parent.width
-              height: hookEdCol.implicitHeight + Style.space(32)
-              radius: Style.space(6)
-              color: win.cardBg
-              border.width: 1
-              border.color: win.activeNavBorder
-
+              emphasized: true
               Column {
                 id: hookEdCol
                 // Narrow editor (the 820px window minimum): the endpoint, capture
                 // and filter rows stack so inputs keep a readable width.
                 readonly property bool narrow: width < Style.space(500)
-                x: Style.space(16); y: Style.space(16)
-                width: parent.width - Style.space(32)
+                width: parent.width
                 spacing: Style.space(14)
 
+                StepHeader { step: "1"; title: "Basics"; hint: "Name the webhook, then paste its URL into the service that sends events." }
                 // ---- Endpoint: name + push URL
                 Grid {
                   width: parent.width
@@ -3045,94 +3416,9 @@ FloatingWindow {
                   }
                 }
 
-                // ---- Authentication
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
-                Item {
-                  width: parent.width; height: Math.max(authTitleCol.implicitHeight, authSeg.height)
-                  Column {
-                    id: authTitleCol
-                    anchors.left: parent.left; anchors.right: authSeg.left; anchors.rightMargin: Style.space(12)
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(2)
-                    SectionTitle { width: parent.width; text: "Authentication" }
-                    FieldLabel {
-                      width: parent.width; wrapMode: Text.WordWrap
-                      text: !win.hookDraft || win.hookDraft.authMode === "none" ? "Optional. Anyone with the URL can post." : win.hookDraft.authMode === "hmac" ? "Body signed with a shared secret" : "Static key sent in a header"
-                    }
-                  }
-                  SegControl {
-                    id: authSeg
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    options: ["None", "Header key", "HMAC-SHA256"]
-                    current: !win.hookDraft ? "None" : (win.hookDraft.authMode === "header" ? "Header key" : win.hookDraft.authMode === "hmac" ? "HMAC-SHA256" : "None")
-                    onPicked: function(v) { win.setHookField("authMode", v === "Header key" ? "header" : (v === "HMAC-SHA256" ? "hmac" : "none")) }
-                  }
-                }
-
-                Row {
-                  id: authFields
-                  readonly property bool isHmac: !!(win.hookDraft && win.hookDraft.authMode === "hmac")
-                  visible: !!(win.hookDraft && win.hookDraft.authMode !== "none")
-                  width: parent.width; spacing: Style.space(10)
-                  Column {
-                    width: Math.round(parent.width * 0.34); spacing: Style.space(4)
-                    FieldLabel { width: parent.width; text: authFields.isHmac ? "Signature header" : "Header name" }
-                    BoundInput {
-                      width: parent.width
-                      boundText: !win.hookDraft ? "" : (authFields.isHmac ? win.hookDraft.hmacHeader : win.hookDraft.authHeader)
-                      onEdited: function(v) { win.setHookField(authFields.isHmac ? "hmacHeader" : "authHeader", v) }
-                      onCommitted: function(v) { win.setHookField(authFields.isHmac ? "hmacHeader" : "authHeader", v) }
-                    }
-                  }
-                  Column {
-                    visible: authFields.isHmac
-                    width: Math.round(parent.width * 0.18); spacing: Style.space(4)
-                    FieldLabel { width: parent.width; text: "Prefix" }
-                    BoundInput {
-                      width: parent.width
-                      boundText: win.hookDraft ? String(win.hookDraft.hmacPrefix || "sha256=") : ""
-                      onEdited: function(v) { win.setHookField("hmacPrefix", v) }
-                      onCommitted: function(v) { win.setHookField("hmacPrefix", v) }
-                    }
-                  }
-                  Column {
-                    width: parent.width - Math.round(parent.width * 0.34) - Style.space(10)
-                      - (authFields.isHmac ? Math.round(parent.width * 0.18) + Style.space(10) : 0)
-                    spacing: Style.space(4)
-                    FieldLabel {
-                      width: parent.width
-                      text: win.hookHasSecret ? "Secret · saved, mode 0600" : "Secret · required"
-                      color: (!win.hookHasSecret && win.hookSecretInput.length === 0) ? win.warnTone : win.muted
-                    }
-                    Row {
-                      width: parent.width; spacing: Style.space(6)
-                      BoundInput {
-                        width: parent.width - (clearSecretBtn.visible ? clearSecretBtn.width + Style.space(6) : 0)
-                        boundText: win.hookSecretInput
-                        echoMode: TextInput.Password
-                        placeholder: win.hookHasSecret ? "Leave blank to keep" : "Paste or type a secret"
-                        onEdited: function(v) { win.hookSecretInput = v }
-                        onCommitted: function(v) { win.hookSecretInput = v }
-                      }
-                      ActionBtn {
-                        id: clearSecretBtn
-                        visible: win.hookHasSecret
-                        label: "Clear"
-                        dangerTone: true
-                        onClicked: {
-                          if (win.service && win.hookDraft) {
-                            win.service.setWebhookSecret(win.hookDraft.id, "")
-                            win.hookHasSecret = false
-                            win.hookSecretInput = ""
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-
+                Rule {}
+                StepHeader { step: "2"; title: "Payload capture & mapping"; hint: "Catch one real request, then choose which of its fields become the notification." }
                 // ---- Sample payload capture
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
                 Item {
                   width: parent.width
                   height: hookEdCol.narrow ? capTextCol.height + Style.space(8) + capBtns.height : Math.max(capTextCol.height, capBtns.height)
@@ -3308,8 +3594,7 @@ FloatingWindow {
                 }
 
                 // ---- Notification mapping
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
-                SectionTitle { width: parent.width; text: "Notification" }
+                SectionTitle { width: parent.width; text: "Notification fields" }
 
                 // Live preview, rendered from the captured sample with the
                 // same Policy.renderTemplate/evaluateFilters the handler uses.
@@ -3412,8 +3697,94 @@ FloatingWindow {
                   }
                 }
 
+                Rule {}
+                StepHeader { step: "3"; title: "Optional: authentication & filters"; hint: "Require a secret, or deliver only the requests that match." }
+                // ---- Authentication
+                Item {
+                  width: parent.width; height: Math.max(authTitleCol.implicitHeight, authSeg.height)
+                  Column {
+                    id: authTitleCol
+                    anchors.left: parent.left; anchors.right: authSeg.left; anchors.rightMargin: Style.space(12)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(2)
+                    SectionTitle { width: parent.width; text: "Authentication" }
+                    FieldLabel {
+                      width: parent.width; wrapMode: Text.WordWrap
+                      text: !win.hookDraft || win.hookDraft.authMode === "none" ? "Optional. Anyone with the URL can post." : win.hookDraft.authMode === "hmac" ? "Body signed with a shared secret" : "Static key sent in a header"
+                    }
+                  }
+                  SegControl {
+                    id: authSeg
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    options: ["None", "Header key", "HMAC-SHA256"]
+                    current: !win.hookDraft ? "None" : (win.hookDraft.authMode === "header" ? "Header key" : win.hookDraft.authMode === "hmac" ? "HMAC-SHA256" : "None")
+                    onPicked: function(v) { win.setHookField("authMode", v === "Header key" ? "header" : (v === "HMAC-SHA256" ? "hmac" : "none")) }
+                  }
+                }
+
+                Row {
+                  id: authFields
+                  readonly property bool isHmac: !!(win.hookDraft && win.hookDraft.authMode === "hmac")
+                  visible: !!(win.hookDraft && win.hookDraft.authMode !== "none")
+                  width: parent.width; spacing: Style.space(10)
+                  Column {
+                    width: Math.round(parent.width * 0.34); spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: authFields.isHmac ? "Signature header" : "Header name" }
+                    BoundInput {
+                      width: parent.width
+                      boundText: !win.hookDraft ? "" : (authFields.isHmac ? win.hookDraft.hmacHeader : win.hookDraft.authHeader)
+                      onEdited: function(v) { win.setHookField(authFields.isHmac ? "hmacHeader" : "authHeader", v) }
+                      onCommitted: function(v) { win.setHookField(authFields.isHmac ? "hmacHeader" : "authHeader", v) }
+                    }
+                  }
+                  Column {
+                    visible: authFields.isHmac
+                    width: Math.round(parent.width * 0.18); spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Prefix" }
+                    BoundInput {
+                      width: parent.width
+                      boundText: win.hookDraft ? String(win.hookDraft.hmacPrefix || "sha256=") : ""
+                      onEdited: function(v) { win.setHookField("hmacPrefix", v) }
+                      onCommitted: function(v) { win.setHookField("hmacPrefix", v) }
+                    }
+                  }
+                  Column {
+                    width: parent.width - Math.round(parent.width * 0.34) - Style.space(10)
+                      - (authFields.isHmac ? Math.round(parent.width * 0.18) + Style.space(10) : 0)
+                    spacing: Style.space(4)
+                    FieldLabel {
+                      width: parent.width
+                      text: win.hookHasSecret ? "Secret · saved, mode 0600" : "Secret · required"
+                      color: (!win.hookHasSecret && win.hookSecretInput.length === 0) ? win.warnTone : win.muted
+                    }
+                    Row {
+                      width: parent.width; spacing: Style.space(6)
+                      BoundInput {
+                        width: parent.width - (clearSecretBtn.visible ? clearSecretBtn.width + Style.space(6) : 0)
+                        boundText: win.hookSecretInput
+                        echoMode: TextInput.Password
+                        placeholder: win.hookHasSecret ? "Leave blank to keep" : "Paste or type a secret"
+                        onEdited: function(v) { win.hookSecretInput = v }
+                        onCommitted: function(v) { win.hookSecretInput = v }
+                      }
+                      ActionBtn {
+                        id: clearSecretBtn
+                        visible: win.hookHasSecret
+                        label: "Clear"
+                        dangerTone: true
+                        onClicked: {
+                          if (win.service && win.hookDraft) {
+                            win.service.setWebhookSecret(win.hookDraft.id, "")
+                            win.hookHasSecret = false
+                            win.hookSecretInput = ""
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
                 // ---- Delivery filter
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
                 Column {
                   width: parent.width; spacing: Style.space(2)
                   SectionTitle { width: parent.width; text: "Only deliver when" }
@@ -3461,8 +3832,8 @@ FloatingWindow {
                   }
                 }
 
+                Rule {}
                 // ---- Footer: destructive action kept apart from Save
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
                 Item {
                   width: parent.width; height: Style.space(28)
                   ActionBtn {
@@ -3523,7 +3894,6 @@ FloatingWindow {
 
           // ========================================================== PANE 2C: ACTIONS
           Column {
-            id: actionsPaneCol
             visible: win.activePane === "actions"
             width: parent.width
 
@@ -3541,7 +3911,7 @@ FloatingWindow {
                   readonly property int secondsLeft: Math.max(0, Math.ceil((Number(modelData.expiresAt || 0) - win.actNow) / 1000))
                   width: parent.width
                   height: apCol.implicitHeight + Style.space(28)
-                  radius: Style.space(8)
+                  radius: win.cardRadius
                   color: Qt.tint(win.cardBg, Util.alpha(win.accent, 0.07))
                   border.width: 1
                   border.color: win.activeNavBorder
@@ -3644,127 +4014,108 @@ FloatingWindow {
               onButtonClicked: if (win.service) win.service.actionSkippedCount = 0
             }
 
-            Item {
-              width: parent.width
-              height: Style.space(56)
-              Kicker {
-                anchors.left: parent.left
-                anchors.bottom: parent.bottom
-                text: strings.t("actions.rules.kicker").arg(Commons.I18n.formatNumber(win.actionRules.length))
-              }
-              ActionBtn {
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: Style.space(4)
+            Section {
+              first: win.actionApprovals.length === 0 && !(win.service && (String(win.service.actionError || "").length > 0 || Number(win.service.actionSkippedCount || 0) > 0))
+              title: strings.t("actions.rules.title")
+              count: win.actionRules.length > 0 ? Commons.I18n.formatNumber(win.actionRules.length) : ""
+              keywords: "rules new template"
+              cardVisible: win.actionRules.length > 0 || !win.actDraft
+              headerActions: ActionBtn {
                 label: strings.t("actions.rules.new")
                 glyph: "\u{f0415}"
                 primary: true
                 interactive: !(win.actDraft && win.actDraft.isNew)
                 onClicked: win.newActionRule()
               }
-            }
-            Text {
-              visible: win.actionRules.length === 0 && !win.actDraft
-              width: parent.width
-              wrapMode: Text.Wrap
-              textFormat: Text.PlainText
-              text: strings.t("actions.rules.empty")
-              color: win.muted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              topPadding: Style.space(6)
-              bottomPadding: Style.space(10)
-            }
 
-            Repeater {
-              model: win.actionRules
-              delegate: Rectangle {
-                id: ruleRow
-                required property var modelData
-                required property int index
-                readonly property bool isEditing: !!(win.actDraft && win.actDraft.id === String(modelData.id))
-                readonly property string summaryLine: win.describeActionRule(modelData)
-                visible: win.matchesSearch(String(modelData.name || "") + " " + summaryLine)
+              // Empty state: what a rule does, and two starters that open a filled-in draft.
+              Column {
+                visible: win.actionRules.length === 0 && !win.actDraft
                 width: parent.width
-                height: Style.space(56)
-                radius: Style.space(6)
-                color: isEditing ? win.activeNavBg : "transparent"
-                border.width: isEditing ? 1 : 0
-                border.color: win.activeNavBorder
-                Rectangle { visible: ruleRow.index > 0 && !ruleRow.isEditing; anchors.top: parent.top; width: parent.width; height: 1; color: win.hairline }
+                spacing: Style.space(12)
+                topPadding: Style.space(16)
+                bottomPadding: Style.space(16)
                 Text {
-                  id: ruleGlyph
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
+                  width: parent.width
+                  wrapMode: Text.WordWrap
                   textFormat: Text.PlainText
-                  text: win.actTypeGlyph(ruleRow.modelData.action ? ruleRow.modelData.action.type : "")
-                  color: ruleRow.modelData.enabled ? win.accent : win.dim
+                  text: strings.t("actions.rules.empty")
+                  color: win.muted
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.body
+                  font.pixelSize: Style.font.bodySmall
                 }
-                Column {
-                  anchors.left: ruleGlyph.right; anchors.leftMargin: Style.space(12)
-                  anchors.right: ruleCtrls.left; anchors.rightMargin: Style.space(12)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(2)
-                  Text {
-                    width: parent.width; textFormat: Text.PlainText; elide: Text.ElideRight
-                    text: String(ruleRow.modelData.name || "")
-                    color: ruleRow.modelData.enabled ? win.ink : win.muted
-                    font.family: Style.font.family; font.pixelSize: Style.font.body; font.weight: Font.DemiBold
-                  }
-                  Text {
-                    width: parent.width; textFormat: Text.PlainText; elide: Text.ElideRight
-                    text: ruleRow.summaryLine
-                    color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
-                  }
-                }
-                Row {
-                  id: ruleCtrls
-                  anchors.right: parent.right; anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
+                FieldLabel { width: parent.width; text: strings.t("actions.templates.title") }
+                Flow {
+                  width: parent.width
                   spacing: Style.space(8)
                   ActionBtn {
-                    label: ruleRow.isEditing ? strings.t("actions.done") : strings.t("actions.edit")
-                    primary: ruleRow.isEditing
-                    onClicked: if (ruleRow.isEditing) win.closeActionEditor(); else win.editActionRule(ruleRow.modelData)
+                    label: strings.t("actions.templates.aiFailed")
+                    glyph: "\u{f0674}"
+                    accentTone: true
+                    onClicked: win.startActionTemplate("ai-failed")
                   }
-                  RectSwitch {
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: ruleRow.modelData.enabled !== false
-                    Accessible.role: Accessible.CheckBox
-                    Accessible.name: String(ruleRow.modelData.name || "")
-                    onToggled: function(v) {
-                      if (!win.service) return
-                      var r = JSON.parse(JSON.stringify(ruleRow.modelData))
-                      r.enabled = v
-                      win.service.upsertActionRule(r)
-                      if (ruleRow.isEditing) win.setAct("enabled", v)
+                  ActionBtn {
+                    label: strings.t("actions.templates.script")
+                    glyph: "\u{f0bc3}"
+                    onClicked: win.startActionTemplate("script")
+                  }
+                }
+              }
+
+              Repeater {
+                model: win.actionRules
+                delegate: ListRow {
+                  id: ruleRow
+                  required property var modelData
+                  readonly property string type: modelData.action ? String(modelData.action.type || "") : ""
+                  glyph: win.actTypeGlyph(type)
+                  leadColor: win.accent
+                  dimmed: modelData.enabled === false
+                  editing: !!(win.actDraft && win.actDraft.id === String(modelData.id))
+                  title: String(modelData.name || "")
+                  searchExtra: win.describeActionRule(modelData)
+                  pills: [
+                    { text: modelData.autoRun ? strings.t("actions.pill.auto") : strings.t("actions.pill.manual"), tone: modelData.autoRun ? win.accent : win.muted, strong: !!modelData.autoRun },
+                    { text: win.actWhenText(modelData), tone: win.muted },
+                    { text: "→ " + win.actTypeLabel(type), tone: win.altTone }
+                  ]
+                  Row {
+                    spacing: Style.space(8)
+                    ActionBtn {
+                      anchors.verticalCenter: parent.verticalCenter
+                      label: ruleRow.editing ? strings.t("actions.done") : strings.t("actions.edit")
+                      primary: ruleRow.editing
+                      onClicked: if (ruleRow.editing) win.closeActionEditor(); else win.editActionRule(ruleRow.modelData)
+                    }
+                    RectSwitch {
+                      anchors.verticalCenter: parent.verticalCenter
+                      checked: ruleRow.modelData.enabled !== false
+                      Accessible.role: Accessible.CheckBox
+                      Accessible.name: String(ruleRow.modelData.name || "")
+                      onToggled: function(v) {
+                        if (!win.service) return
+                        var r = JSON.parse(JSON.stringify(ruleRow.modelData))
+                        r.enabled = v
+                        win.service.upsertActionRule(r)
+                        if (ruleRow.editing) win.setAct("enabled", v)
+                      }
                     }
                   }
                 }
               }
             }
 
-            Item { visible: win.actDraft !== null; width: 1; height: Style.space(8) }
-
-            // Inline rule editor: identity, When, Then, Test, then Save.
-            Rectangle {
+            Item { visible: win.actDraft !== null; width: 1; height: Style.space(12) }
+            // Inline rule editor: name, then When, Do, Limits & test, then Save.
+            Card {
               id: actionEditorCard
               visible: win.actDraft !== null
-              width: parent.width
-              height: actEdCol.implicitHeight + Style.space(32)
-              radius: Style.space(6)
-              color: win.cardBg
-              border.width: 1
-              border.color: win.activeNavBorder
-
+              emphasized: true
               Column {
                 id: actEdCol
                 readonly property bool narrow: width < Style.space(560)
                 readonly property var d: win.actDraft || win.actionDraftFrom({ id: "x", match: {}, action: {} }, true)
-                x: Style.space(16); y: Style.space(16)
-                width: parent.width - Style.space(32)
+                width: parent.width
                 spacing: Style.space(14)
 
                 // ---- Identity
@@ -3800,47 +4151,8 @@ FloatingWindow {
                   }
                 }
 
-                Flow {
-                  width: parent.width
-                  spacing: Style.space(14)
-                  Column {
-                    spacing: Style.space(4)
-                    FieldLabel { text: strings.t("actions.field.trigger") }
-                    SegControl {
-                      options: ["manual", "auto"]
-                      labels: [strings.t("actions.trigger.manual"), strings.t("actions.trigger.autoLong")]
-                      current: actEdCol.d.autoRun ? "auto" : "manual"
-                      onPicked: function(v) { win.setAct("autoRun", v === "auto") }
-                    }
-                  }
-                  Column {
-                    spacing: Style.space(4)
-                    FieldLabel { text: strings.t("actions.field.cooldown") }
-                    StepperBox {
-                      value: actEdCol.d.cooldownSec
-                      minVal: 0; maxVal: 3600; step: 5; suffix: "s"
-                      onChanged: function(v) { win.setAct("cooldownSec", v) }
-                    }
-                  }
-                  Column {
-                    spacing: Style.space(4)
-                    FieldLabel { text: strings.t("actions.field.perMinute") }
-                    StepperBox {
-                      value: actEdCol.d.maxPerMinute
-                      minVal: 1; maxVal: 60; step: 1
-                      onChanged: function(v) { win.setAct("maxPerMinute", v) }
-                    }
-                  }
-                }
-                FieldLabel {
-                  width: parent.width
-                  wrapMode: Text.WordWrap
-                  text: actEdCol.d.autoRun ? strings.t("actions.trigger.autoHint") : strings.t("actions.trigger.manualHint")
-                }
-
-                // ---- When
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
-                SectionTitle { width: parent.width; text: strings.t("actions.section.when") }
+                Rule {}
+                StepHeader { step: "1"; title: strings.t("actions.step.when"); hint: strings.t("actions.step.whenHint") }
                 Column {
                   width: parent.width
                   spacing: Style.space(6)
@@ -3993,9 +4305,24 @@ FloatingWindow {
                   }
                 }
 
-                // ---- Then
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
-                SectionTitle { width: parent.width; text: strings.t("actions.section.then") }
+                Rule {}
+                StepHeader { step: "2"; title: strings.t("actions.step.do"); hint: strings.t("actions.step.doHint") }
+                Column {
+                  spacing: Style.space(4)
+                  FieldLabel { text: strings.t("actions.field.trigger") }
+                  SegControl {
+                    options: ["manual", "auto"]
+                    labels: [strings.t("actions.trigger.manual"), strings.t("actions.trigger.autoLong")]
+                    current: actEdCol.d.autoRun ? "auto" : "manual"
+                    onPicked: function(v) { win.setAct("autoRun", v === "auto") }
+                  }
+                }
+                FieldLabel {
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: actEdCol.d.autoRun ? strings.t("actions.trigger.autoHint") : strings.t("actions.trigger.manualHint")
+                }
+                FieldLabel { text: strings.t("actions.field.action") }
                 SegControl {
                   options: ["default-ai", "script", "webhook-forward", "clipboard"]
                   labels: [strings.t("actions.typeShort.ai"), strings.t("actions.typeShort.script"), strings.t("actions.typeShort.forward"), strings.t("actions.typeShort.clipboard")]
@@ -4245,8 +4572,39 @@ FloatingWindow {
                   onEdited: function(v) { win.setAct("clipTemplate", v) }
                 }
 
-                // ---- Test
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                Rule {}
+                StepHeader { step: "3"; title: strings.t("actions.step.limits"); hint: strings.t("actions.step.limitsHint") }
+                DisclosureRow {
+                  framed: true
+                  title: strings.t("actions.limits.title")
+                  subtitle: strings.t("actions.limits.summary").arg(Commons.I18n.formatNumber(actEdCol.d.cooldownSec)).arg(Commons.I18n.formatNumber(actEdCol.d.maxPerMinute))
+                  open: win.actLimitsOpen
+                  onToggled: win.actLimitsOpen = !win.actLimitsOpen
+                }
+                Flow {
+                  visible: win.actLimitsOpen
+                  width: parent.width
+                  spacing: Style.space(14)
+                  Column {
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.cooldown") }
+                    StepperBox {
+                      value: actEdCol.d.cooldownSec
+                      minVal: 0; maxVal: 3600; step: 5; suffix: "s"
+                      onChanged: function(v) { win.setAct("cooldownSec", v) }
+                    }
+                  }
+                  Column {
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.perMinute") }
+                    StepperBox {
+                      value: actEdCol.d.maxPerMinute
+                      minVal: 1; maxVal: 60; step: 1
+                      onChanged: function(v) { win.setAct("maxPerMinute", v) }
+                    }
+                  }
+                }
+
                 Column {
                   width: parent.width
                   spacing: Style.space(2)
@@ -4328,8 +4686,8 @@ FloatingWindow {
                   text: win.actFormError
                 }
 
+                Rule {}
                 // ---- Footer: destructive action kept apart from Save
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
                 Item {
                   width: parent.width; height: Style.space(28)
                   ActionBtn {
@@ -4355,354 +4713,476 @@ FloatingWindow {
             visible: win.activePane === "appearance"
             width: parent.width
 
-            // Split Live Preview Stage
-            Rectangle {
-              visible: win.searchQuery.trim().length === 0
-              width: parent.width
-              height: Style.space(170)
-              radius: Style.space(6)
-              color: Qt.darker(win.stageBg, 1.12)
-              border.width: 1
-              border.color: win.edge
-              clip: true
+            // Bar icon: the three marks from issue #4. Picking one redraws the
+            // bar widget straight away (Panel.qml follows policy.design.barIcon).
+            Section {
+              first: true
+              title: "Bar icon"
+              hint: "The WatchOut mark on the Omarchy bar. It changes the moment you pick one."
+              keywords: "bar icon bell eye radar mark logo"
+              vpad: Style.space(16)
+              cardSpacing: Style.space(14)
 
-              Text {
-                x: Style.space(14); y: Style.space(10)
-                textFormat: Text.PlainText
-                text: "LIVE PREVIEW — " + (win.d.showDrawerBackground === false ? "FLOATING MODE" : ("DRAWER " + Math.round(opacitySlider.value) + "%")) + " · " + String(win.d.openAnimation || "Fan").toUpperCase()
-                color: win.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.weight: Font.DemiBold
-                font.letterSpacing: 0.9
-              }
-
-              // Left: Floating approval banner preview
-              Rectangle {
-                x: Style.space(14); y: Style.space(34)
-                width: (parent.width - Style.space(42)) * 0.52
-                height: Style.space(120)
-                radius: Style.space(win.d.radius)
-                color: win.cardBg
-                border.width: Number(win.d.thickness)
-                border.color: win.service ? win.service.outline : win.activeNavBorder
-
-                Rectangle {
-                  x: Style.space(12); y: Style.space(12)
-                  width: Style.space(28); height: width; radius: Style.space(6)
-                  color: win.activeNavBg; border.width: 1; border.color: win.activeNavBorder
-                  Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "C"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.body; font.bold: true }
-                }
-                Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(11); text: "Cursor"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold }
-                Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(26); text: "Run shell command?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
-                Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(44); text: "npm test -- --watch=false"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                Row {
-                  x: Style.space(48); y: Style.space(76); spacing: Style.space(8)
-                  ActionBtn { label: "Approve"; primary: true }
-                  ActionBtn { label: "Decline" }
-                }
-              }
-
-              // Right: Mini drawer preview
-              Rectangle {
-                readonly property bool bgOn: win.d.showDrawerBackground !== false
-                x: Style.space(28) + (parent.width - Style.space(42)) * 0.52
-                y: Style.space(32)
-                width: (parent.width - Style.space(42)) * 0.48
-                height: Style.space(124)
-                radius: Style.space(win.d.radius)
-                color: bgOn && win.service ? win.service.drawerFill : "transparent"
-                border.width: bgOn ? 1 : 0
-                border.color: win.edge
-
-                Rectangle {
-                  x: Style.space(8); y: Style.space(8)
-                  width: parent.width - Style.space(16); height: Style.space(26)
-                  radius: Style.space(13)
-                  color: win.cardBg; border.width: 1; border.color: win.edge
-                  Text { x: Style.space(12); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: Brand.NAME; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.DemiBold }
-                }
-                Rectangle {
-                  x: Style.space(16); y: Style.space(50)
-                  width: parent.width - Style.space(32); height: Style.space(62)
-                  radius: Style.space(win.d.radius)
-                  color: Qt.darker(win.cardBg, 1.08); border.width: 1; border.color: win.hairline
-                }
-                Rectangle {
-                  x: Style.space(8); y: Style.space(42)
-                  width: parent.width - Style.space(16); height: Style.space(62)
-                  radius: Style.space(win.d.radius)
-                  color: win.cardBg; border.width: Number(win.d.thickness); border.color: win.service ? win.service.outline : win.edge
-                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(8); text: "Slack · 3 new"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold }
-                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(24); text: "Alex: Ready for release?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Medium }
-                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(41); text: "Click stack to unfold"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                }
-              }
-            }
-
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "THEME" }
-            FlatRow {
-              topRule: false
-              title: "Color mode"
-              subtitle: "Follow Omarchy theme live or set custom colors"
-              SegControl {
-                options: ["Follow Omarchy", "Dark", "Light", "Custom"]
-                current: String(win.d.mode || "Follow Omarchy")
-                onPicked: function(v) { win.designField("mode", v) }
-              }
-            }
-
-            // Custom palette swatches (revealed only in Custom mode)
-            Rectangle {
-              visible: win.d.mode === "Custom" && win.matchesSearch("custom color swatches palette panel card primary muted accent urgent eyedropper")
-              width: parent.width
-              height: customGrid.implicitHeight + Style.space(20)
-              radius: Style.space(6)
-              color: win.cardBg
-              border.width: 1; border.color: win.edge
-              Grid {
-                id: customGrid
-                x: Style.space(12); y: Style.space(10)
-                width: parent.width - Style.space(24)
-                columns: 2
-                columnSpacing: Style.space(16)
-                rowSpacing: Style.space(10)
+              Row {
+                id: iconChoices
+                width: parent.width
+                spacing: Style.space(12)
+                readonly property real choiceW: Math.floor((width - spacing * 2) / 3)
                 Repeater {
-                  model: [
-                    { key: "panel",   label: "Panel surface" },
-                    { key: "card",    label: "Card surface" },
-                    { key: "primary", label: "Primary text" },
-                    { key: "muted",   label: "Muted text" },
-                    { key: "accent",  label: "Accent" },
-                    { key: "urgent",  label: "Urgent" }
-                  ]
-                  delegate: Row {
-                    required property var modelData
-                    width: (customGrid.width - Style.space(16)) / 2
-                    spacing: Style.space(8)
-                    Rectangle {
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(20); height: width; radius: Style.space(4)
-                      color: String(win.d[modelData.key] || "#181c23")
-                      border.width: 1; border.color: win.edge
+                  model: Brand.FAMILIES
+                  delegate: Rectangle {
+                    id: iconChoice
+                    required property string modelData
+                    readonly property bool sel: win.barIconFamily === modelData
+                    width: iconChoices.choiceW
+                    height: Style.space(104)
+                    radius: Style.space(8)
+                    color: sel ? Qt.tint(win.stageBg, Util.alpha(win.accent, 0.10))
+                      : choiceArea.containsMouse ? Qt.tint(win.stageBg, Util.alpha(win.ink, 0.04)) : win.stageBg
+                    border.width: sel ? 2 : 1
+                    border.color: sel ? win.accent : choiceArea.containsMouse ? win.activeNavBorder : win.hairline
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.name: "Bar icon: " + Brand.FAMILY_LABELS[modelData]
+                    Accessible.checked: sel
+                    Image {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      y: Style.space(18)
+                      width: Style.space(36); height: width
+                      sourceSize.width: width; sourceSize.height: height
+                      smooth: true
+                      source: Brand.iconDataUrl("normal", { ink: String(iconChoice.sel ? win.accent : win.ink) }, iconChoice.modelData)
                     }
                     Text {
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(100)
-                      textFormat: Text.PlainText; text: modelData.label
-                      color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption
-                      elide: Text.ElideRight
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      anchors.bottom: parent.bottom
+                      anchors.bottomMargin: Style.space(14)
+                      textFormat: Text.PlainText
+                      text: Brand.FAMILY_LABELS[iconChoice.modelData] + (iconChoice.modelData === Brand.DEFAULT_FAMILY ? " · default" : "")
+                      color: iconChoice.sel ? win.ink : win.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.weight: iconChoice.sel ? Font.DemiBold : Font.Medium
                     }
-                    BoundInput {
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(90); height: Style.space(26)
-                      boundText: String(win.d[modelData.key] || "")
-                      onCommitted: function(v) { if (Policy.hexRgb(v.trim())) win.setColor(modelData.key, v.trim()) }
+                    Rectangle {
+                      visible: iconChoice.sel
+                      anchors.top: parent.top; anchors.right: parent.right
+                      anchors.margins: Style.space(8)
+                      width: Style.space(18); height: width; radius: width / 2
+                      color: win.accent
+                      Text {
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "\u{f012c}" // md-check
+                        color: win.onAccent
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
                     }
-                    ActionBtn {
-                      anchors.verticalCenter: parent.verticalCenter
-                      glyph: "\u{f020a}"
-                      visible: win.canPickColor
-                      onClicked: win.pickScreenColor(modelData.key)
+                    MouseArea {
+                      id: choiceArea
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: win.designField("barIcon", iconChoice.modelData)
+                    }
+                  }
+                }
+              }
+
+              // The chosen mark in each state, drawn on a bar-coloured strip.
+              Rectangle {
+                width: parent.width
+                height: Style.space(44)
+                radius: Style.space(6)
+                color: win.stageBg
+                border.width: 1
+                border.color: win.hairline
+                Row {
+                  anchors.centerIn: parent
+                  spacing: Math.max(Style.space(14), Math.min(Style.space(36), (parent.width - Style.space(360)) / 3))
+                  Repeater {
+                    model: [
+                      { state: "normal", label: "Normal" },
+                      { state: "unread", label: "Unread" },
+                      { state: "ask",    label: "Prompt" },
+                      { state: "muted",  label: "Muted" }
+                    ]
+                    delegate: Row {
+                      required property var modelData
+                      spacing: Style.space(8)
+                      Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.space(20); height: width
+                        sourceSize.width: width; sourceSize.height: height
+                        smooth: true
+                        opacity: modelData.state === "muted" ? 0.62 : 1
+                        source: Brand.iconDataUrl(modelData.state, win.barPreviewColors, win.barIconFamily)
+                      }
+                      Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
+                        text: modelData.label
+                        color: win.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
                     }
                   }
                 }
               }
             }
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "DRAWER CHROME & MOTION" }
-            FlatRow {
-              topRule: false
-              title: "Drawer background"
-              subtitle: "Off renders floating cards directly over your wallpaper"
-              RectSwitch { checked: win.d.showDrawerBackground !== false; onToggled: function(v) { win.designField("showDrawerBackground", v) } }
-            }
-            FlatRow {
-              title: "Background opacity"
-              subtitle: win.d.showDrawerBackground !== false ? "Panel translucency behind cards" : "Available when drawer background is turned on"
-              dimmed: win.d.showDrawerBackground === false
-              Row {
-                spacing: Style.space(10)
-                QQC.Slider {
-                  id: opacitySlider
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(150)
-                  from: 0; to: 100; stepSize: 5
-                  enabled: win.d.showDrawerBackground !== false
-                  Binding {
-                    target: opacitySlider
-                    property: "value"
-                    value: Number(win.d.drawerOpacity !== undefined ? win.d.drawerOpacity : 100)
-                    when: !opacitySlider.pressed
-                  }
-                  onPressedChanged: {
-                    if (!pressed) {
-                      var rounded = Math.round(value)
-                      if (rounded !== Number(win.d.drawerOpacity)) win.designField("drawerOpacity", rounded)
-                    }
-                  }
-                  background: Rectangle {
-                    x: opacitySlider.leftPadding
-                    y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
-                    width: opacitySlider.availableWidth
-                    height: 5
-                    radius: 3
-                    color: win.stageBg
-                    border.width: 1; border.color: win.edge
-                    Rectangle {
-                      width: opacitySlider.visualPosition * parent.width
-                      height: parent.height
-                      radius: 3
-                      color: opacitySlider.enabled ? win.accent : win.dim
-                    }
-                  }
-                  handle: Rectangle {
-                    x: opacitySlider.leftPadding + opacitySlider.visualPosition * (opacitySlider.availableWidth - width)
-                    y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
-                    width: 12; height: 16; radius: 3
-                    color: opacitySlider.enabled ? win.ink : win.muted
-                    border.width: 1; border.color: opacitySlider.enabled ? win.accent : win.edge
-                  }
-                }
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(36); horizontalAlignment: Text.AlignRight
-                  textFormat: Text.PlainText
-                  text: Math.round(opacitySlider.value) + "%"
-                  color: win.d.showDrawerBackground !== false ? win.ink : win.dim
-                  font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                }
-              }
-            }
-            FlatRow {
-              title: "Drawer background color"
-              subtitle: "Leave empty to follow theme surface"
-              dimmed: win.d.showDrawerBackground === false
-              Row {
-                spacing: Style.space(6)
-                BoundInput {
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(96)
-                  interactive: win.d.showDrawerBackground !== false
-                  boundText: String(win.d.drawerBgColor || "")
-                  placeholder: "Theme"
-                  onCommitted: function(v) {
-                    var trimmed = v.trim()
-                    if (!trimmed || Policy.hexRgb(trimmed)) win.designField("drawerBgColor", trimmed)
-                  }
-                }
-                ActionBtn {
-                  glyph: "\u{f020a}"
-                  visible: win.canPickColor
-                  interactive: win.d.showDrawerBackground !== false
-                  onClicked: win.pickScreenColor("drawerBgColor")
-                }
-                ActionBtn {
-                  label: "Theme"
-                  interactive: win.d.showDrawerBackground !== false && String(win.d.drawerBgColor || "").length > 0
-                  onClicked: win.designField("drawerBgColor", "")
-                }
-              }
-            }
-            FlatRow {
-              title: "Open animation"
-              subtitle: "Motion when opening the drawer or unfolding a card group"
-              SegControl {
-                options: ["Fan", "Slide", "Scale", "None"]
-                current: String(win.d.openAnimation || "Fan")
-                onPicked: function(v) { win.designField("openAnimation", v) }
-              }
-            }
+            Section {
+              title: "Live preview"
+              count: (win.d.showDrawerBackground === false ? "Floating" : ("Drawer " + Math.round(opacitySlider.value) + "%")) + " · " + String(win.d.openAnimation || "Fan")
+              keywords: "live preview banner drawer"
+              vpad: Style.space(16)
+              Rectangle {
+                width: parent.width
+                height: Style.space(150)
+                radius: Style.space(8)
+                color: Qt.darker(win.stageBg, 1.08)
+                clip: true
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "GEOMETRY & BORDERS" }
-            Row {
-              visible: win.matchesSearch("geometry panel pad card radius gap group spacing")
-              width: parent.width
-              spacing: Style.space(8)
-              readonly property real cardW: (width - Style.space(32)) / 5
-              Repeater {
-                model: [
-                  { key: "panelPadding", label: "Panel pad", min: 4, max: 32, step: 2 },
-                  { key: "cardPadding",  label: "Card pad",  min: 4, max: 28, step: 1 },
-                  { key: "radius",       label: "Radius",    min: 0, max: 24, step: 2 },
-                  { key: "gap",          label: "Card gap",  min: 2, max: 24, step: 2 },
-                  { key: "groupGap",     label: "Group gap", min: 4, max: 32, step: 2 }
-                ]
-                delegate: Rectangle {
-                  required property var modelData
-                  readonly property int curVal: Number(win.d[modelData.key])
-                  width: parent.cardW; height: Style.space(60); radius: Style.space(6)
-                  color: win.cardBg; border.width: 1; border.color: win.edge
-                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(8); text: modelData.label; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(30); text: String(curVal) + " px"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
-                  Row {
-                    anchors.right: parent.right; anchors.rightMargin: Style.space(4); y: Style.space(26); spacing: Style.space(2)
-                    Rectangle {
-                      width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: "transparent"
-                      Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "−"; color: curVal > modelData.min ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
-                      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal > modelData.min) win.designField(modelData.key, Math.max(modelData.min, curVal - modelData.step)) }
-                    }
-                    Rectangle {
-                      width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: "transparent"
-                      Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "+"; color: curVal < modelData.max ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
-                      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal < modelData.max) win.designField(modelData.key, Math.min(modelData.max, curVal + modelData.step)) }
-                    }
-                  }
-                }
-              }
-            }
-            Item { width: 1; height: Style.space(8) }
-            FlatRow {
-              topRule: false
-              title: "Border style"
-              subtitle: "Card and panel outline color source"
-              SegControl {
-                options: ["Theme", "Subtle", "Accent", "Custom"]
-                current: String(win.d.border || "Theme")
-                onPicked: function(v) { win.designField("border", v) }
-              }
-            }
-            FlatRow {
-              visible: win.d.border === "Custom" && win.matchesSearch("custom border color hex eyedropper")
-              title: "Custom border color"
-              subtitle: "Hex color used when Border style is set to Custom"
-              Row {
-                spacing: Style.space(6)
+                // Left: floating approval banner
                 Rectangle {
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(20); height: width; radius: Style.space(4)
-                  color: String(win.d.hex || "#758399")
-                  border.width: 1; border.color: win.edge
+                  x: Style.space(14); y: Style.space(14)
+                  width: (parent.width - Style.space(42)) * 0.52
+                  height: Style.space(120)
+                  radius: Style.space(win.d.radius)
+                  color: win.cardBg
+                  border.width: Number(win.d.thickness)
+                  border.color: win.service ? win.service.outline : win.activeNavBorder
+
+                  Rectangle {
+                    x: Style.space(12); y: Style.space(12)
+                    width: Style.space(28); height: width; radius: Style.space(6)
+                    color: win.activeNavBg; border.width: 1; border.color: win.activeNavBorder
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "C"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.body; font.bold: true }
+                  }
+                  Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(11); width: parent.width - x - Style.space(10); elide: Text.ElideRight; text: "Cursor"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold }
+                  Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(26); width: parent.width - x - Style.space(10); elide: Text.ElideRight; text: "Run shell command?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
+                  Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(44); width: parent.width - x - Style.space(10); elide: Text.ElideRight; text: "npm test -- --watch=false"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                  Row {
+                    x: Style.space(48); y: Style.space(76); spacing: Style.space(8)
+                    ActionBtn { label: "Approve"; primary: true }
+                    ActionBtn { label: "Decline" }
+                  }
                 }
-                BoundInput {
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(96)
-                  boundText: String(win.d.hex || "#758399")
-                  onCommitted: function(v) { if (Policy.hexRgb(v.trim())) win.setColor("hex", v.trim()) }
+
+                // Right: mini drawer
+                Rectangle {
+                  readonly property bool bgOn: win.d.showDrawerBackground !== false
+                  x: Style.space(28) + (parent.width - Style.space(42)) * 0.52
+                  y: Style.space(12)
+                  width: (parent.width - Style.space(42)) * 0.48
+                  height: Style.space(124)
+                  radius: Style.space(win.d.radius)
+                  color: bgOn && win.service ? win.service.drawerFill : "transparent"
+                  border.width: bgOn ? 1 : 0
+                  border.color: win.edge
+
+                  Rectangle {
+                    x: Style.space(8); y: Style.space(8)
+                    width: parent.width - Style.space(16); height: Style.space(26)
+                    radius: Style.space(13)
+                    color: win.cardBg; border.width: 1; border.color: win.edge
+                    Text { x: Style.space(12); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: Brand.NAME; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.DemiBold }
+                  }
+                  Rectangle {
+                    x: Style.space(16); y: Style.space(50)
+                    width: parent.width - Style.space(32); height: Style.space(62)
+                    radius: Style.space(win.d.radius)
+                    color: Qt.darker(win.cardBg, 1.08); border.width: 1; border.color: win.hairline
+                  }
+                  Rectangle {
+                    x: Style.space(8); y: Style.space(42)
+                    width: parent.width - Style.space(16); height: Style.space(62)
+                    radius: Style.space(win.d.radius)
+                    color: win.cardBg; border.width: Number(win.d.thickness); border.color: win.service ? win.service.outline : win.edge
+                    Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(8); width: parent.width - Style.space(20); elide: Text.ElideRight; text: "Slack · 3 new"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold }
+                    Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(24); width: parent.width - Style.space(20); elide: Text.ElideRight; text: "Alex: Ready for release?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Medium }
+                    Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(41); width: parent.width - Style.space(20); elide: Text.ElideRight; text: "Click stack to unfold"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
+                  }
                 }
+              }
+            }
+
+            Section {
+              title: "Theme"
+              FlatRow {
+                title: "Color mode"
+                subtitle: "Follow the Omarchy theme live, or set your own colors"
+                SegControl {
+                  options: ["Follow Omarchy", "Dark", "Light", "Custom"]
+                  current: String(win.d.mode || "Follow Omarchy")
+                  onPicked: function(v) { win.designField("mode", v) }
+                }
+              }
+              // Custom palette swatches (Custom mode only)
+              Item {
+                readonly property string searchText: "custom color swatches palette panel card primary muted accent urgent eyedropper"
+                visible: win.d.mode === "Custom" && win.matchesSearch(searchText)
+                width: parent.width
+                height: customGrid.implicitHeight + Style.space(28)
+                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                Grid {
+                  id: customGrid
+                  y: Style.space(14)
+                  width: parent.width
+                  columns: width < Style.space(520) ? 1 : 2
+                  columnSpacing: Style.space(16)
+                  rowSpacing: Style.space(10)
+                  Repeater {
+                    model: [
+                      { key: "panel",   label: "Panel surface" },
+                      { key: "card",    label: "Card surface" },
+                      { key: "primary", label: "Primary text" },
+                      { key: "muted",   label: "Muted text" },
+                      { key: "accent",  label: "Accent" },
+                      { key: "urgent",  label: "Urgent" }
+                    ]
+                    delegate: Row {
+                      required property var modelData
+                      width: customGrid.columns === 1 ? customGrid.width : (customGrid.width - customGrid.columnSpacing) / 2
+                      spacing: Style.space(8)
+                      Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.space(20); height: width; radius: Style.space(4)
+                        color: String(win.d[modelData.key] || "#181c23")
+                        border.width: 1; border.color: win.edge
+                      }
+                      Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.space(100)
+                        textFormat: Text.PlainText; text: modelData.label
+                        color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
+                      BoundInput {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.space(90); height: Style.space(26)
+                        boundText: String(win.d[modelData.key] || "")
+                        onCommitted: function(v) { if (Policy.hexRgb(v.trim())) win.setColor(modelData.key, v.trim()) }
+                      }
+                      ActionBtn {
+                        anchors.verticalCenter: parent.verticalCenter
+                        glyph: "\u{f020a}"
+                        visible: win.canPickColor
+                        onClicked: win.pickScreenColor(modelData.key)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            Section {
+              title: "Drawer"
+              FlatRow {
+                title: "Drawer background"
+                subtitle: "Off floats the cards straight over your wallpaper"
+                RectSwitch { checked: win.d.showDrawerBackground !== false; onToggled: function(v) { win.designField("showDrawerBackground", v) } }
+              }
+              FlatRow {
+                title: "Background opacity"
+                subtitle: win.d.showDrawerBackground !== false ? "How much of the wallpaper shows through the drawer" : "Needs the drawer background"
+                dimmed: win.d.showDrawerBackground === false
+                Row {
+                  spacing: Style.space(10)
+                  QQC.Slider {
+                    id: opacitySlider
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(150)
+                    from: 0; to: 100; stepSize: 5
+                    enabled: win.d.showDrawerBackground !== false
+                    Binding {
+                      target: opacitySlider
+                      property: "value"
+                      value: Number(win.d.drawerOpacity !== undefined ? win.d.drawerOpacity : 100)
+                      when: !opacitySlider.pressed
+                    }
+                    onPressedChanged: {
+                      if (!pressed) {
+                        var rounded = Math.round(value)
+                        if (rounded !== Number(win.d.drawerOpacity)) win.designField("drawerOpacity", rounded)
+                      }
+                    }
+                    background: Rectangle {
+                      x: opacitySlider.leftPadding
+                      y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
+                      width: opacitySlider.availableWidth
+                      height: 5
+                      radius: 3
+                      color: win.stageBg
+                      border.width: 1; border.color: win.edge
+                      Rectangle {
+                        width: opacitySlider.visualPosition * parent.width
+                        height: parent.height
+                        radius: 3
+                        color: opacitySlider.enabled ? win.accent : win.dim
+                      }
+                    }
+                    handle: Rectangle {
+                      x: opacitySlider.leftPadding + opacitySlider.visualPosition * (opacitySlider.availableWidth - width)
+                      y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
+                      width: 12; height: 16; radius: 3
+                      color: opacitySlider.enabled ? win.ink : win.muted
+                      border.width: 1; border.color: opacitySlider.enabled ? win.accent : win.edge
+                    }
+                  }
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(36); horizontalAlignment: Text.AlignRight
+                    textFormat: Text.PlainText
+                    text: Math.round(opacitySlider.value) + "%"
+                    color: win.d.showDrawerBackground !== false ? win.ink : win.dim
+                    font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
+                  }
+                }
+              }
+              FlatRow {
+                title: "Drawer background color"
+                subtitle: "Leave empty to follow the theme surface"
+                dimmed: win.d.showDrawerBackground === false
+                Row {
+                  spacing: Style.space(6)
+                  BoundInput {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(96)
+                    interactive: win.d.showDrawerBackground !== false
+                    boundText: String(win.d.drawerBgColor || "")
+                    placeholder: "Theme"
+                    onCommitted: function(v) {
+                      var trimmed = v.trim()
+                      if (!trimmed || Policy.hexRgb(trimmed)) win.designField("drawerBgColor", trimmed)
+                    }
+                  }
+                  ActionBtn {
+                    glyph: "\u{f020a}"
+                    visible: win.canPickColor
+                    interactive: win.d.showDrawerBackground !== false
+                    onClicked: win.pickScreenColor("drawerBgColor")
+                  }
+                  ActionBtn {
+                    label: "Theme"
+                    interactive: win.d.showDrawerBackground !== false && String(win.d.drawerBgColor || "").length > 0
+                    onClicked: win.designField("drawerBgColor", "")
+                  }
+                }
+              }
+              FlatRow {
+                title: "Open animation"
+                subtitle: "Motion when the drawer opens or a group unfolds"
+                SegControl {
+                  options: ["Fan", "Slide", "Scale", "None"]
+                  current: String(win.d.openAnimation || "Fan")
+                  onPicked: function(v) { win.designField("openAnimation", v) }
+                }
+              }
+            }
+
+            Section {
+              title: "Cards"
+              Item {
+                readonly property string searchText: "geometry panel pad card radius gap group spacing"
+                visible: win.matchesSearch(searchText)
+                width: parent.width
+                height: geoGrid.implicitHeight + Style.space(28)
+                Grid {
+                  id: geoGrid
+                  y: Style.space(14)
+                  width: parent.width
+                  columns: width < Style.space(600) ? 3 : 5
+                  spacing: Style.space(8)
+                  readonly property real cellW: Math.floor((width - spacing * (columns - 1)) / columns)
+                  Repeater {
+                    model: [
+                      { key: "panelPadding", label: "Panel pad", min: 4, max: 32, step: 2 },
+                      { key: "cardPadding",  label: "Card pad",  min: 4, max: 28, step: 1 },
+                      { key: "radius",       label: "Radius",    min: 0, max: 24, step: 2 },
+                      { key: "gap",          label: "Card gap",  min: 2, max: 24, step: 2 },
+                      { key: "groupGap",     label: "Group gap", min: 4, max: 32, step: 2 }
+                    ]
+                    delegate: Rectangle {
+                      required property var modelData
+                      readonly property int curVal: Number(win.d[modelData.key])
+                      width: geoGrid.cellW; height: Style.space(60); radius: Style.space(8)
+                      color: win.stageBg; border.width: 1; border.color: win.hairline
+                      Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(9); width: parent.width - Style.space(20); elide: Text.ElideRight; text: modelData.label; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(31); text: String(curVal) + " px"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
+                      Row {
+                        anchors.right: parent.right; anchors.rightMargin: Style.space(4); y: Style.space(27); spacing: Style.space(2)
+                        Rectangle {
+                          width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: decArea.containsMouse ? Util.alpha(win.ink, 0.08) : "transparent"
+                          Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "−"; color: curVal > modelData.min ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+                          MouseArea { id: decArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal > modelData.min) win.designField(modelData.key, Math.max(modelData.min, curVal - modelData.step)) }
+                        }
+                        Rectangle {
+                          width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: incArea.containsMouse ? Util.alpha(win.ink, 0.08) : "transparent"
+                          Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "+"; color: curVal < modelData.max ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+                          MouseArea { id: incArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal < modelData.max) win.designField(modelData.key, Math.min(modelData.max, curVal + modelData.step)) }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              FlatRow {
+                title: "Border style"
+                subtitle: "Where card and panel outlines take their color"
+                SegControl {
+                  options: ["Theme", "Subtle", "Accent", "Custom"]
+                  current: String(win.d.border || "Theme")
+                  onPicked: function(v) { win.designField("border", v) }
+                }
+              }
+              FlatRow {
+                visible: win.d.border === "Custom" && win.matchesSearch("custom border color hex eyedropper")
+                title: "Custom border color"
+                subtitle: "Hex color used when Border style is Custom"
+                Row {
+                  spacing: Style.space(6)
+                  Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(20); height: width; radius: Style.space(4)
+                    color: String(win.d.hex || "#758399")
+                    border.width: 1; border.color: win.edge
+                  }
+                  BoundInput {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(96)
+                    boundText: String(win.d.hex || "#758399")
+                    onCommitted: function(v) { if (Policy.hexRgb(v.trim())) win.setColor("hex", v.trim()) }
+                  }
+                  ActionBtn {
+                    anchors.verticalCenter: parent.verticalCenter
+                    glyph: "\u{f020a}"
+                    visible: win.canPickColor
+                    onClicked: win.pickScreenColor("hex")
+                  }
+                }
+              }
+              FlatRow {
+                title: "Border thickness"
+                subtitle: "Stroke width around cards"
+                StepperBox {
+                  value: Number(win.d.thickness !== undefined ? win.d.thickness : 1)
+                  minVal: 0; maxVal: 4; step: 1; suffix: " px"
+                  onChanged: function(v) { win.designField("thickness", v) }
+                }
+              }
+            }
+
+            Section {
+              title: "Reset"
+              FlatRow {
+                title: "Reset appearance"
+                subtitle: "Restore the theme, drawer, motion and card defaults. Your bar icon stays."
                 ActionBtn {
-                  anchors.verticalCenter: parent.verticalCenter
-                  glyph: "\u{f020a}"
-                  visible: win.canPickColor
-                  onClicked: win.pickScreenColor("hex")
+                  label: "Reset defaults"; dangerTone: true
+                  onClicked: if (win.service) win.service.resetDesign()
                 }
-              }
-            }
-            FlatRow {
-              title: "Border thickness"
-              subtitle: "Stroke width around cards"
-              StepperBox {
-                value: Number(win.d.thickness !== undefined ? win.d.thickness : 1)
-                minVal: 0; maxVal: 4; step: 1; suffix: " px"
-                onChanged: function(v) { win.designField("thickness", v) }
-              }
-            }
-            FlatRow {
-              title: "Reset appearance"
-              subtitle: "Restore default Omarchy theme, padding, radius, and animation"
-              ActionBtn {
-                label: "Reset defaults"; dangerTone: true
-                onClicked: if (win.service) win.service.resetDesign()
               }
             }
           }
@@ -4712,53 +5192,62 @@ FloatingWindow {
             visible: win.activePane === "shortcuts"
             width: parent.width
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "GLOBAL HYPRLAND SHORTCUTS" }
-            FlatRow {
-              topRule: false
-              title: "Mute / unmute all notifications"
-              subtitle: "Global DND toggle synced to ~/.config/hypr/kudos-notifications-shortcuts.lua"
-              Row {
-                spacing: Style.space(6)
-                BoundInput {
-                  width: Style.space(170)
-                  boundText: String(win.shortcuts.muteAll || "")
-                  placeholder: "Unbound"
-                  textColor: win.accent
-                  onCommitted: function(v) { if (win.service) win.service.setShortcut("muteAll", v) }
+            Section {
+              first: true
+              title: "Global shortcuts"
+              hint: "Hyprland keybindings, saved to ~/.config/hypr/kudos-notifications-shortcuts.lua"
+              FlatRow {
+                title: "Mute all notifications"
+                subtitle: "Toggles Do Not Disturb everywhere"
+                Row {
+                  spacing: Style.space(6)
+                  BoundInput {
+                    width: Style.space(170)
+                    boundText: String(win.shortcuts.muteAll || "")
+                    placeholder: "Unbound"
+                    textColor: win.accent
+                    onCommitted: function(v) { if (win.service) win.service.setShortcut("muteAll", v) }
+                  }
+                  ActionBtn { label: "Default"; onClicked: if (win.service) win.service.setShortcut("muteAll", "SUPER + ALT + M") }
+                  ActionBtn { label: "Clear"; interactive: String(win.shortcuts.muteAll || "").length > 0; onClicked: if (win.service) win.service.setShortcut("muteAll", "") }
                 }
-                ActionBtn { label: "Default"; onClicked: if (win.service) win.service.setShortcut("muteAll", "SUPER + ALT + M") }
-                ActionBtn { label: "Clear"; interactive: String(win.shortcuts.muteAll || "").length > 0; onClicked: if (win.service) win.service.setShortcut("muteAll", "") }
               }
-            }
-            FlatRow {
-              title: "Mute / unmute current workspace"
-              subtitle: "Toggles mute on whichever workspace page (P1–P6) is active"
-              Row {
-                spacing: Style.space(6)
-                BoundInput {
-                  width: Style.space(170)
-                  boundText: String(win.shortcuts.muteWorkspace || "")
-                  placeholder: "Unbound"
-                  textColor: win.accent
-                  onCommitted: function(v) { if (win.service) win.service.setShortcut("muteWorkspace", v) }
+              FlatRow {
+                title: "Mute current workspace"
+                subtitle: "Toggles mute on the active page (P1–P6)"
+                Row {
+                  spacing: Style.space(6)
+                  BoundInput {
+                    width: Style.space(170)
+                    boundText: String(win.shortcuts.muteWorkspace || "")
+                    placeholder: "Unbound"
+                    textColor: win.accent
+                    onCommitted: function(v) { if (win.service) win.service.setShortcut("muteWorkspace", v) }
+                  }
+                  ActionBtn { label: "Default"; onClicked: if (win.service) win.service.setShortcut("muteWorkspace", "SUPER + ALT + W") }
+                  ActionBtn { label: "Clear"; interactive: String(win.shortcuts.muteWorkspace || "").length > 0; onClicked: if (win.service) win.service.setShortcut("muteWorkspace", "") }
                 }
-                ActionBtn { label: "Default"; onClicked: if (win.service) win.service.setShortcut("muteWorkspace", "SUPER + ALT + W") }
-                ActionBtn { label: "Clear"; interactive: String(win.shortcuts.muteWorkspace || "").length > 0; onClicked: if (win.service) win.service.setShortcut("muteWorkspace", "") }
               }
             }
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "PROFILE SHORTCUTS" }
-            Repeater {
-              model: win.profiles
-              delegate: FlatRow {
-                required property var modelData
-                required property int index
-                topRule: index > 0
-                title: String(modelData.name || "Profile")
-                subtitle: String(modelData.shortcut || "").length > 0 ? ("Bound to " + modelData.shortcut) : "No shortcut assigned"
-                ActionBtn {
-                  label: "Configure →"
-                  onClicked: { win.navigateTo("focus"); win.editProfile(modelData) }
+            Section {
+              title: "Profile shortcuts"
+              hint: "Each Focus profile can have its own key. Set it in the profile editor."
+              keywords: "profile hotkey"
+              EmptyNote {
+                visible: win.profiles.length === 0
+                text: "No Focus profiles yet. Create one under Focus & Workspaces to give it a shortcut."
+              }
+              Repeater {
+                model: win.profiles
+                delegate: FlatRow {
+                  required property var modelData
+                  title: String(modelData.name || "Profile")
+                  subtitle: String(modelData.shortcut || "").length > 0 ? ("Bound to " + modelData.shortcut) : "No shortcut assigned"
+                  ActionBtn {
+                    label: "Configure →"
+                    onClicked: { win.navigateTo("focus"); win.editProfile(modelData) }
+                  }
                 }
               }
             }

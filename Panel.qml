@@ -316,7 +316,7 @@ Panel {
   implicitHeight: bellBtn.implicitHeight
 
   // ------------------------------------------------------------- Bar Widget Button
-  // The WatchOut mark (lib/Brand.js) drawn as an SVG in the bar's own colours:
+  // The WatchOut mark (lib/Brand.js: bell, eye or radar) drawn as an SVG in the bar's own colours:
   // neutral ink at rest, theme accent + dot when unread, accent + ring while a
   // prompt waits, dimmed with a slash when muted. Never the urgent red.
   readonly property string barIconState: Brand.iconState({
@@ -329,6 +329,9 @@ Panel {
     background: root.bar && root.bar.background && root.bar.background.a >= 0.5 ? String(root.bar.background) : "",
     accent: String(root.svc ? root.svc.accentInk : Commons.Color.accent)
   })
+  // Icon family picked under Settings › Appearance (policy.design.barIcon); the
+  // binding follows the policy, so a new pick redraws the bar at once.
+  readonly property string barIconFamily: Brand.iconFamily(root.svc && root.svc.design ? root.svc.design.barIcon : "")
   readonly property bool showCount: root.badge === "Count" && root.unread > 0 && !root.muted
   readonly property int barIconPx: Math.max(16, Style.bar.iconCanvas + 4)
 
@@ -370,7 +373,7 @@ Panel {
         sourceSize.height: height
         smooth: true
         opacity: root.barIconState === "muted" ? 0.62 : 1
-        source: Brand.iconDataUrl(root.barIconState, root.barIconColors)
+        source: Brand.iconDataUrl(root.barIconState, root.barIconColors, root.barIconFamily)
         Accessible.role: Accessible.Graphic
         Accessible.name: bellBtn.tooltipText
       }

@@ -1050,7 +1050,8 @@ Item {
     policy = Policy.normalizePolicy(next)
     savePolicy()
   }
-  function resetDesign() { put("design", Policy.normalizeDesign({})) }
+  // Reset keeps the bar icon: it is a brand choice, not part of the drawer theme.
+  function resetDesign() { put("design", Policy.normalizeDesign({ barIcon: design.barIcon })) }
   readonly property var design: policy.design
   readonly property color surface: design.mode === "Custom" ? design.panel : design.mode === "Light" ? "#fafafa" : design.mode === "Dark" ? "#21242a" : Commons.Color.popups.background
   readonly property color ink: design.mode === "Custom" ? design.primary : Policy.luminance(surface) > 0.179 ? "#000000" : "#ffffff"
@@ -1696,6 +1697,12 @@ Item {
     // Scriptable Funnel control: omarchy-shell kudos.notifications.settings startFunnel
     function startFunnel(): string { service.startFunnel(); return "started" }
     function stopFunnel(): string { service.stopFunnel(); return "stopping" }
+    // Bar icon family, the same setting as Settings › Appearance › Bar icon:
+    // omarchy-shell kudos.notifications.settings barIcon eye   (bell | eye | radar)
+    function barIcon(name: string): string {
+      service.put("design", { barIcon: Policy.normalizeBarIcon(name) })
+      return service.design.barIcon
+    }
     function webhookState(): string {
       return JSON.stringify({ status: service.webhookStatus, baseUrl: service.policy.webhooks.baseUrl,
                               funnelBusy: service.funnelBusy, funnelError: service.funnelError })

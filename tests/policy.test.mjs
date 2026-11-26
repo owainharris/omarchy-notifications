@@ -478,3 +478,28 @@ test("workspace badgeStyle normalizes to Dot, Count, Glow, or Ring and propagate
   assert.equal(summary.badgeStyle, "Count")
   assert.equal(summary.unreadByPage["2"], 1)
 })
+
+test("timeline lanes keep overlapping profiles on separate rows", () => {
+  const lanesOf = list => Policy.timelineLanes(list)
+  // The live bug: two 22:00-07:00 profiles drew their names on top of each other.
+  const same = lanesOf([{start:"22:00",end:"07:00"},{start:"22:00",end:"07:00"}])
+  assert.equal(same.lanes, 2)
+  assert.equal(same.items.map(i => i.lane).join(), "0,1")
+  assert.deepEqual(JSON.parse(JSON.stringify(same.items[0].segments)), [{start:1320,end:1440},{start:0,end:420}])
+  // Spans that only touch, or don't overlap, share a lane.
+  const apart = lanesOf([{start:"09:00",end:"12:00"},{start:"12:00",end:"17:00"},{start:"18:00",end:"20:00"}])
+  assert.equal(apart.lanes, 1)
+  // A third profile reuses the first free lane.
+  const mixed = lanesOf([{start:"09:00",end:"17:00"},{start:"10:00",end:"11:00"},{start:"13:00",end:"14:00"},{start:"10:30",end:"13:30"}])
+  assert.equal(mixed.items.map(i => i.lane).join(), "0,1,1,2")
+  assert.equal(mixed.lanes, 3)
+  // An overnight span clashes with a morning span through its wrapped segment.
+  const wrap = lanesOf([{start:"23:00",end:"02:00"},{start:"01:00",end:"03:00"}])
+  assert.equal(wrap.items.map(i => i.lane).join(), "0,1")
+  // Ending at midnight has no morning segment; invalid spans get no lane.
+  assert.equal(lanesOf([{start:"20:00",end:"00:00"}]).items[0].segments.length, 1)
+  const bad = lanesOf([{start:"09:00",end:"09:00"},{start:"x",end:"10:00"}])
+  assert.equal(bad.items.map(i => i.lane).join(), "-1,-1")
+  assert.equal(bad.lanes, 1)
+  assert.equal(lanesOf(null).lanes, 1)
+})
