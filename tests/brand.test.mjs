@@ -60,12 +60,9 @@ test('bar icon uses the theme accent when it is legible, amber otherwise, never 
   assert.ok(Brand.contrast('#fbbf24', '#111318') >= 3)
 })
 
-test('cards label webhook deliveries and keep that through history', () => {
+test('webhook deliveries are tagged as such and keep that through history', () => {
   const hook = {app: 'GitHub', category: 'x-watchout.webhook', summary: 'PR ready', ts: 1, key: 'n-1-1'}
   assert.equal(Policy.entrySource(hook), 'webhook')
-  assert.equal(Policy.cardSourceLabel(hook), 'GitHub · Webhook')
-  assert.equal(Policy.cardSourceLabel({app: 'Slack'}), 'Slack')
-  assert.equal(Policy.cardSourceLabel({app: '  '}), 'System')
   assert.equal(Policy.entrySource({category: 'im.received'}), '')
   assert.equal(Policy.fromHistoryRecord(hook, '').source, 'webhook')
   assert.equal(Policy.fromHistoryRecord({app: 'x', source: '<b>'}, '').source, '')

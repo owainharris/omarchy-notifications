@@ -42,11 +42,16 @@ FUNNEL_PORTS = (10000, 8443, 443)
 TAILSCALE_ADMIN = "https://login.tailscale.com/admin"
 
 
-def tailscale(*args):
+def tailscale_json(*args):
+    """(ok, data) from a `tailscale ... --json` read; ok is False when it could not be read."""
     try:
-        return json.loads(subprocess.check_output(["tailscale", *args, "--json"], stderr=subprocess.DEVNULL, timeout=4)) or {}
+        return True, json.loads(subprocess.check_output(["tailscale", *args, "--json"], stderr=subprocess.DEVNULL, timeout=4)) or {}
     except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
+        return False, {}
+
+
+def tailscale(*args):
+    return tailscale_json(*args)[1]
 
 
 def listen_port():
@@ -62,8 +67,13 @@ def local_targets(port):
     return {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
 
 
-def root_proxy(web):
-    return str(((web or {}).get("Handlers") or {}).get("/", {}).get("Proxy", "")).rstrip("/")
+def root_proxy(web, exclusive=False):
+    """The proxy target of the "/" handler. exclusive: only when "/" is the endpoint's
+    only handler, since Funnel publishes every path on a port."""
+    handlers = (web or {}).get("Handlers") or {}
+    if exclusive and set(handlers) != {"/"}:
+        return ""
+    return str((handlers.get("/") or {}).get("Proxy", "")).rstrip("/")
 
 
 def node_caps(node):
@@ -84,12 +94,12 @@ def allowed_funnel_ports(caps):
     return allowed or set(FUNNEL_PORTS)
 
 
-def our_endpoints(config, host, port):
-    """(https_port, funnel_on) for every serve endpoint on this node that proxies the listener."""
+def our_endpoints(config, host, port, exclusive=False):
+    """(https_port, funnel_on) for every serve endpoint on this node whose "/" proxies the listener."""
     found = []
     for endpoint, web in (config.get("Web") or {}).items():
         name, _, https_port = endpoint.rpartition(":")
-        if name == host and https_port.isdigit() and root_proxy(web) in local_targets(port):
+        if name == host and https_port.isdigit() and root_proxy(web, exclusive) in local_targets(port):
             found.append((int(https_port), bool((config.get("AllowFunnel") or {}).get(endpoint))))
     return sorted(found, key=lambda item: (not item[1], FUNNEL_PORTS.index(item[0]) if item[0] in FUNNEL_PORTS else 99))
 
@@ -99,11 +109,12 @@ def pick_funnel_port(config, host, port, allowed):
 
     A port is free only when nothing is served on it at all, so an existing
     tailnet-only service is never replaced."""
-    mine = [p for p, _ in our_endpoints(config, host, port) if p in allowed]
+    mine = [p for p, _ in our_endpoints(config, host, port, exclusive=True) if p in allowed]
     if mine:
         return mine[0]
-    busy = {int(p) for p in (config.get("TCP") or {}) if str(p).isdigit()}
-    busy.update(int(e.rpartition(":")[2]) for e in (config.get("Web") or {}) if e.rpartition(":")[2].isdigit())
+    configs = [config, *((config.get("Foreground") or {}).values())]
+    busy = {int(p) for c in configs for p in ((c or {}).get("TCP") or {}) if str(p).isdigit()}
+    busy.update(int(e.rpartition(":")[2]) for c in configs for e in ((c or {}).get("Web") or {}) if e.rpartition(":")[2].isdigit())
     return next((p for p in FUNNEL_PORTS if p in allowed and p not in busy), None)
 
 
@@ -111,8 +122,8 @@ def public_url(host, https_port):
     return "https://" + host + ("" if https_port == 443 else f":{https_port}")
 
 
-def status():
-    port = listen_port()
+def status(port=None):
+    port = listen_port() if port is None else port
     installed = shutil.which("tailscale") is not None
     ts = tailscale("status") if installed else {}
     node = ts.get("Self") or {}
@@ -149,53 +160,71 @@ def run_tailscale(args):
         return 127, str(error)
 
 
-def funnel_failure(code, message, action_url=""):
-    return dict(status(), ok=False, errorCode=code, error=message, actionUrl=action_url)
+def funnel_failure(code, message, action_url="", port=None):
+    return dict(status(port), ok=False, errorCode=code, error=message, actionUrl=action_url)
 
 
-def explain_tailscale_error(output):
+def funnel_ok(port):
+    return dict(status(port), ok=True, errorCode="", error="", actionUrl="")
+
+
+UNREADABLE = "Couldn't read Tailscale's current serve settings, so nothing was changed. Check that Tailscale is running, then try again."
+
+
+def explain_tailscale_error(output, port):
     approve = re.search(r"https://login\.tailscale\.com/f/funnel\?[\w=&%.-]+", output)
     if approve:
-        return funnel_failure("funnel-disabled", "Funnel isn't turned on for your tailnet yet. Open the approval page, allow Funnel, then press Start again.", approve[0])
+        return funnel_failure("funnel-disabled", "Funnel isn't turned on for your tailnet yet. Open the approval page, allow Funnel, then press Start again.", approve[0], port)
     if re.search(r"access denied|operator|permission denied|must be root", output, re.I):
-        return funnel_failure("permission", "Tailscale needs permission to change Funnel. Run  sudo tailscale set --operator=$USER  once in a terminal, then press Start again.")
+        return funnel_failure("permission", "Tailscale needs permission to change Funnel. Run  sudo tailscale set --operator=$USER  once in a terminal, then press Start again.", port=port)
     line = next((l.strip() for l in output.splitlines() if l.strip()), "no output")
-    return funnel_failure("failed", "Tailscale couldn't start Funnel: " + line[:200])
+    return funnel_failure("failed", "Tailscale couldn't change Funnel: " + line[:200], port=port)
 
 
 def funnel_start(port):
+    fail = lambda code, message, url="": funnel_failure(code, message, url, port)
     if not shutil.which("tailscale"):
-        return funnel_failure("not-installed", "Tailscale isn't installed. Install it with  omarchy install service tailscale , sign in, then press Start again.")
+        return fail("not-installed", "Tailscale isn't installed. Install it with  omarchy install service tailscale , sign in, then press Start again.")
     ts = tailscale("status")
     node = ts.get("Self") or {}
     host = str(node.get("DNSName") or "").rstrip(".")
     if ts.get("BackendState") != "Running" or not host:
-        return funnel_failure("not-running", "Tailscale is installed but not connected. Run  tailscale up  (or sign in from the Tailscale menu), then press Start again.")
+        return fail("not-running", "Tailscale is installed but not connected. Run  tailscale up  (or sign in from the Tailscale menu), then press Start again.")
     caps = node_caps(node)
     if "https" not in caps:
-        return funnel_failure("https-disabled", "HTTPS certificates are off for your tailnet. Turn them on under DNS › HTTPS Certificates in the Tailscale admin console, then press Start again.", TAILSCALE_ADMIN + "/dns")
+        return fail("https-disabled", "HTTPS certificates are off for your tailnet. Turn them on under DNS › HTTPS Certificates in the Tailscale admin console, then press Start again.", TAILSCALE_ADMIN + "/dns")
     if "funnel" not in caps:
-        return funnel_failure("funnel-disabled", "Funnel isn't allowed for this computer yet. Add the \"funnel\" attribute in your tailnet's access controls, then press Start again.", TAILSCALE_ADMIN + "/acls/file")
-    config = tailscale("serve", "status")
-    https_port = pick_funnel_port(config, host, port, allowed_funnel_ports(caps))
+        return fail("funnel-disabled", "Funnel isn't allowed for this computer yet. Add the \"funnel\" attribute in your tailnet's access controls, then press Start again.", TAILSCALE_ADMIN + "/acls/file")
+    readable, config = tailscale_json("serve", "status")
+    if not readable:
+        return fail("status-unreadable", UNREADABLE)
+    allowed = allowed_funnel_ports(caps)
+    https_port = pick_funnel_port(config, host, port, allowed)
     if https_port is None:
-        return funnel_failure("no-free-port", "Ports 10000, 8443 and 443 already serve other apps, so Funnel wasn't started to keep them running. Free one with  tailscale serve --https=10000 off , then press Start again.")
+        ports = ", ".join(str(p) for p in FUNNEL_PORTS if p in allowed) or "none"
+        return fail("no-free-port", f"Every port Funnel may use here ({ports}) already serves another app, so Funnel wasn't started to keep those running. Stop one of them, then press Start again.")
     code, output = run_tailscale(["funnel", "--bg", f"--https={https_port}", f"http://127.0.0.1:{port}"])
     if code != 0:
-        return explain_tailscale_error(output)
-    return dict(status(), ok=True, errorCode="", error="", actionUrl="")
+        return explain_tailscale_error(output, port)
+    return funnel_ok(port)
 
 
 def funnel_stop(port):
     if not shutil.which("tailscale"):
-        return dict(status(), ok=True, errorCode="", error="", actionUrl="")
+        return funnel_ok(port)
     host = str((tailscale("status").get("Self") or {}).get("DNSName") or "").rstrip(".")
-    for https_port, funnel in our_endpoints(tailscale("serve", "status"), host, port) if host else []:
+    if not host:
+        return funnel_ok(port)
+    readable, config = tailscale_json("serve", "status")
+    if not readable:
+        return funnel_failure("status-unreadable", UNREADABLE, port=port)
+    for https_port, funnel in our_endpoints(config, host, port):
         if funnel:
-            code, output = run_tailscale(["funnel", f"--https={https_port}", "off"])
+            # --set-path=/ removes only WatchOut's handler, never others on the same port.
+            code, output = run_tailscale(["funnel", f"--https={https_port}", "--set-path=/", "off"])
             if code != 0:
-                return explain_tailscale_error(output)
-    return dict(status(), ok=True, errorCode="", error="", actionUrl="")
+                return explain_tailscale_error(output, port)
+    return funnel_ok(port)
 
 
 def main():

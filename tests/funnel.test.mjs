@@ -25,6 +25,8 @@ def load(name):
 if args == ["status"]:
     print(json.dumps(load("status.json")))
 elif args == ["serve", "status"]:
+    if os.path.exists(os.path.join(d, "serve-fail")):
+        sys.exit(1)
     print(json.dumps(load("serve.json")))
 elif args and args[0] == "funnel":
     fail = os.path.join(d, "funnel-fail")
@@ -35,8 +37,15 @@ elif args and args[0] == "funnel":
     port = next(a.split("=", 1)[1] for a in args if a.startswith("--https="))
     endpoint = "${host}:" + port
     if args[-1] == "off":
-        for key, sub in (("TCP", port), ("Web", endpoint), ("AllowFunnel", endpoint)):
-            (cfg.get(key) or {}).pop(sub, None)
+        # Without --set-path the real CLI drops every handler on the port.
+        handlers = cfg.get("Web", {}).get(endpoint, {}).get("Handlers", {})
+        if "--set-path=/" in args:
+            handlers.pop("/", None)
+        else:
+            handlers.clear()
+        if not handlers:
+            for key, sub in (("TCP", port), ("Web", endpoint), ("AllowFunnel", endpoint)):
+                (cfg.get(key) or {}).pop(sub, None)
     else:
         cfg.setdefault("TCP", {})[port] = {"HTTPS": True}
         cfg.setdefault("Web", {})[endpoint] = {"Handlers": {"/": {"Proxy": args[-1]}}}
@@ -158,7 +167,7 @@ test('funnel-stop turns off only the endpoint proxying the listener', async t =>
   assert.equal(result.ok, true)
   assert.equal(result.funnelActive, false)
   assert.equal(result.suggestedBaseUrl, 'http://127.0.0.1:8787')
-  assert.deepEqual(await calls(), [['funnel', '--https=10000', 'off']])
+  assert.deepEqual(await calls(), [['funnel', '--https=10000', '--set-path=/', 'off']])
   const cfg = await serveConfig()
   assert.equal(cfg.Web[`${host}:443`].Handlers['/'].Proxy, 'http://127.0.0.1:3773')
   assert.equal(cfg.AllowFunnel[`${host}:443`], true)
@@ -171,4 +180,56 @@ test('funnel-stop is a no-op without Tailscale or a Funnel', async t => {
   assert.equal(second.ctl('funnel-stop', '--port', '8787').ok, true)
   assert.deepEqual(await second.calls(), [])
   assert.deepEqual(await calls(), [])
+})
+
+test('funnel-start does not publish a port that also serves other paths', async t => {
+  const shared = {TCP: {'10000': {HTTPS: true}}, Web: {[`${host}:10000`]: {Handlers: {
+    '/': {Proxy: 'http://127.0.0.1:8787'}, '/admin': {Proxy: 'http://127.0.0.1:9000'}}}}}
+  const {ctl, calls} = await setup(t, {serve: shared})
+  assert.equal(ctl('funnel-start', '--port', '8787').funnelPort, 8443)
+  assert.deepEqual(await calls(), [['funnel', '--bg', '--https=8443', 'http://127.0.0.1:8787']])
+})
+
+test('funnel-stop removes only the listener handler and keeps its neighbours', async t => {
+  const shared = {TCP: {'10000': {HTTPS: true}}, AllowFunnel: {[`${host}:10000`]: true},
+    Web: {[`${host}:10000`]: {Handlers: {'/': {Proxy: 'http://127.0.0.1:8787'}, '/admin': {Proxy: 'http://127.0.0.1:9000'}}}}}
+  const {ctl, serveConfig} = await setup(t, {serve: shared})
+  assert.equal(ctl('funnel-stop', '--port', '8787').ok, true)
+  assert.deepEqual((await serveConfig()).Web[`${host}:10000`].Handlers, {'/admin': {Proxy: 'http://127.0.0.1:9000'}})
+})
+
+test('funnel-start counts foreground serve sessions as busy', async t => {
+  const {ctl} = await setup(t, {serve: {Foreground: {session1: {TCP: {'10000': {HTTPS: true}}}}}})
+  assert.equal(ctl('funnel-start', '--port', '8787').funnelPort, 8443)
+})
+
+test('funnel changes nothing when the serve config cannot be read', async t => {
+  const {dir, ctl, calls} = await setup(t)
+  await fs.writeFile(path.join(dir, 'serve-fail'), '')
+  for (const cmd of ['funnel-start', 'funnel-stop']) {
+    const result = ctl(cmd, '--port', '8787')
+    assert.equal(result.ok, false, cmd)
+    assert.equal(result.errorCode, 'status-unreadable', cmd)
+  }
+  assert.deepEqual(await calls(), [])
+})
+
+test('funnel results describe the --port that was published', async t => {
+  const {ctl} = await setup(t)
+  const started = ctl('funnel-start', '--port', '9876')
+  assert.equal(started.port, 9876)
+  assert.equal(started.funnelActive, true)
+  assert.equal(started.funnelUrl, `https://${host}:10000`)
+  const stopped = ctl('funnel-stop', '--port', '9876')
+  assert.equal(stopped.port, 9876)
+  assert.equal(stopped.funnelActive, false)
+})
+
+test('no-free-port names the ports this tailnet allows', async t => {
+  const {ctl} = await setup(t, {caps: ['https', 'funnel', 'https://tailscale.com/cap/funnel-ports?ports=443'],
+    serve: {TCP: {'443': {HTTPS: true}}, Web: web(443, 'http://127.0.0.1:3773')}})
+  const result = ctl('funnel-start', '--port', '8787')
+  assert.equal(result.errorCode, 'no-free-port')
+  assert.match(result.error, /\(443\)/)
+  assert.doesNotMatch(result.error, /10000/)
 })
