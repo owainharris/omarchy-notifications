@@ -16,11 +16,15 @@ The trust granted on installation that lets a WatchOut plugin act with the insta
 **Tracked contribution**  
 A feature, setting, or resource registered through WatchOut and associated with the plugin that owns it.
 
+**Plugin override**  
+A decision from an active WatchOut plugin that takes precedence over a WatchOut setting for a supported behavior.
+
 ## Relationships
 
 - Installing a **Plugin package** creates a **WatchOut plugin**.
 - Every installed **WatchOut plugin** receives **Full desktop-account access**.
 - WatchOut settings communicate that trust before installation.
+- Active plugins may apply **Plugin overrides** by default. For example, an override can show a banner that a WatchOut Focus setting would otherwise silence.
 - Removing a **WatchOut plugin** deletes its installed package and private data and removes every **Tracked contribution** it owns.
 - WatchOut reports that changes made directly outside its API may remain after removal.
 
@@ -34,7 +38,12 @@ A feature, setting, or resource registered through WatchOut and associated with 
 >
 > **Domain expert:** WatchOut cleans up the keybinds it registered for Meeting Mode. Edits the plugin made directly to Hyprland may remain.
 
+> **Developer:** Focus would silence a build alert, but Build Desk asks WatchOut to show it. What happens?
+>
+> **Domain expert:** Build Desk can override the Focus setting and show the alert.
+
 ## Flagged ambiguities
 
 - “Plugin” here means an extension installed into WatchOut. WatchOut itself is an Omarchy shell plugin, and the shell manages that separate lifecycle.
 - “Remove completely” covers the plugin and the resources WatchOut tracks for it. Changes made directly outside WatchOut are outside that cleanup.
+- The order of conflicting overrides from multiple plugins is still open.
