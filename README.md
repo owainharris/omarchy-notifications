@@ -158,14 +158,14 @@ omarchy-notify ask --app=Script -- "Delete the cache?" "12 GB in ~/.cache"
 <details>
 <summary><strong>Optional: Cursor approval hook</strong></summary>
 
-Add the hook to `~/.cursor/hooks.json` for `beforeShellExecution` and `beforeMCPExecution` using the absolute path of your plugin folder:
+Add the hook to `~/.cursor/hooks.json` for `beforeShellExecution` and `beforeMCPExecution` using the absolute path of your plugin folder. While the request is pending, choose **Allow**, **Reject**, or **Reject with feedback**. Feedback goes to the Cursor agent that requested the action. After the card closes, **Open Cursor** takes you back to the editor.
 
 ```json
 {
   "version": 1,
   "hooks": {
-    "beforeShellExecution": [{ "command": "/path/to/kudos.notifications/bin/cursor-approve-hook" }],
-    "beforeMCPExecution": [{ "command": "/path/to/kudos.notifications/bin/cursor-approve-hook" }]
+    "beforeShellExecution": [{ "command": "/path/to/kudos.notifications/bin/cursor-approve-hook", "timeout": 130 }],
+    "beforeMCPExecution": [{ "command": "/path/to/kudos.notifications/bin/cursor-approve-hook", "timeout": 130 }]
   }
 }
 ```

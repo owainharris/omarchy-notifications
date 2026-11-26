@@ -1446,6 +1446,11 @@ Item {
         }
       }
     }
+    if (Policy.isCursorApproval(entry)) {
+      Quickshell.execDetached(["omarchy-launch-or-focus", "^cursor$", "--", "cursor"])
+      dismissBanner(entry.key)
+      return
+    }
     var de = String(entry.desktopEntry || "").trim()
     var pwaMatch = Policy.isWebAppDesktopId(de) ? /^[a-z]+-([a-p]{32})-/i.exec(de) : null
     if (pwaMatch) {
