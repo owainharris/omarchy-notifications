@@ -1,26 +1,63 @@
 #!/usr/bin/env python3
+"""Hands a notification to Omarchy's default agent with an optional skill.
+
+--skills lists installed skill names; --send PROMPT copies the prompt and opens
+the agent. Without omarchy-agent-prompt or wl-copy it does what it can and says
+so in a notification instead of failing silently."""
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
+AGENT_DIRS = (".agents", ".codex", ".claude")
+
+
+def skill_roots():
+    home = Path.home()
+    omarchy = Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy")
+    roots = [omarchy / "default/agents/skills"]
+    roots += [home / folder / "skills" for folder in AGENT_DIRS]
+    # Project folders one level down (e.g. ~/Work/.claude/skills) are common too.
+    for folder in AGENT_DIRS:
+        roots += sorted(home.glob(f"*/{folder}/skills"))
+    return roots
+
 
 def installed_skills():
-    home = Path.home()
-    roots = [Path("/usr/share/omarchy/default/agents/skills")]
-    for base in (home, home / "Work"):
-        roots.extend(base / folder / "skills" for folder in (".agents", ".codex", ".claude"))
-    return sorted({skill.parent.name for root in roots for skill in root.glob("*/SKILL.md")
-                   if re.fullmatch(r"[\w.-]+", skill.parent.name)})
+    found = set()
+    for root in skill_roots():
+        try:
+            found.update(skill.parent.name for skill in root.glob("*/SKILL.md"))
+        except OSError:
+            continue
+    return sorted(name for name in found if re.fullmatch(r"[\w.-]+", name))
+
+
+def notify(summary, body):
+    helper = Path(__file__).resolve().with_name("omarchy-notify")
+    try:
+        subprocess.run([str(helper), "send", "--app=WatchOut", "--", summary, body], timeout=6, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def send(prompt):
+    copied = False
+    if shutil.which("wl-copy"):
+        copied = subprocess.run(["wl-copy"], input=prompt.encode(), check=False).returncode == 0
+    if shutil.which("omarchy-agent-prompt"):
+        os.execlp("omarchy-agent-prompt", "omarchy-agent-prompt", prompt)
+    notify("Agent not available",
+           "The prompt was copied to the clipboard; paste it into your agent." if copied
+           else "Install omarchy-agent-prompt (and wl-copy) to hand notifications to an agent.")
 
 
 if sys.argv[1:] == ["--skills"]:
     print(json.dumps(installed_skills()))
 elif len(sys.argv) == 3 and sys.argv[1] == "--send":
-    prompt = sys.argv[2]
-    subprocess.run(["wl-copy"], input=prompt.encode(), check=True)
-    os.execlp("omarchy-agent-prompt", "omarchy-agent-prompt", prompt)
+    send(sys.argv[2])
 else:
     sys.exit("Expected --skills or --send PROMPT")

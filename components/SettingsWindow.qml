@@ -482,7 +482,7 @@ FloatingWindow {
   Process {
     id: picker
     property string target: ""
-    command: ["/usr/bin/hyprpicker", "-f", "hex"]
+    command: ["hyprpicker", "-f", "hex"]
     stdout: StdioCollector {
       onStreamFinished: {
         var hex = text.trim()
@@ -491,8 +491,10 @@ FloatingWindow {
     }
     onExited: win.pickingColor = false
   }
+  // Hidden when hyprpicker is not installed; hex inputs still work.
+  readonly property bool canPickColor: !service || !service.toolsProbed || service.hasTool("hyprpicker")
   function pickScreenColor(targetKey) {
-    if (picker.running) return
+    if (picker.running || !canPickColor) return
     picker.target = targetKey
     win.pickingColor = true
     picker.running = true
@@ -3020,6 +3022,7 @@ FloatingWindow {
                     ActionBtn {
                       anchors.verticalCenter: parent.verticalCenter
                       glyph: "\u{f020a}"
+                      visible: win.canPickColor
                       onClicked: win.pickScreenColor(modelData.key)
                     }
                   }
@@ -3110,6 +3113,7 @@ FloatingWindow {
                 }
                 ActionBtn {
                   glyph: "\u{f020a}"
+                  visible: win.canPickColor
                   interactive: win.d.showDrawerBackground !== false
                   onClicked: win.pickScreenColor("drawerBgColor")
                 }
@@ -3199,6 +3203,7 @@ FloatingWindow {
                 ActionBtn {
                   anchors.verticalCenter: parent.verticalCenter
                   glyph: "\u{f020a}"
+                  visible: win.canPickColor
                   onClicked: win.pickScreenColor("hex")
                 }
               }
