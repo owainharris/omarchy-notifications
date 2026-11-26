@@ -87,8 +87,8 @@ test('the bar widget and settings draw the chosen family', () => {
   assert.match(panel, /Brand\.iconDataUrl\(root\.barIconState, root\.barIconColors, root\.barIconFamily\)/)
   const settings = read('components/SettingsWindow.qml')
   assert.match(settings, /designField\("barIcon"/)
-  // Reset appearance keeps the icon the user picked.
-  assert.match(read('Service.qml'), /normalizeDesign\(\{ barIcon: design\.barIcon \}\)/)
+  // Reset appearance keeps the icon (and drawer layout) the user picked.
+  assert.match(read('Service.qml'), /normalizeDesign\(\{ barIcon: design\.barIcon, drawerLayout: design\.drawerLayout \}\)/)
 })
 
 test('icon state priority: muted, then prompts, then unread', () => {

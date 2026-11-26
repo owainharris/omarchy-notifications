@@ -47,13 +47,17 @@ Item {
 
   // ---- distinct card entrance matching Open animation setting (Fan | Slide | Scale | None)
   readonly property string animMode: service ? service.openAnimation : "Fan"
+  // Slide and Scale come in from the edge the drawer opens on; full screen scales from the middle.
+  readonly property string drawerLayout: service && service.drawerLayout ? service.drawerLayout : "Right"
+  readonly property real slideDir: drawerLayout === "Left" ? -1 : 1
+  readonly property real scaleOriginX: drawerLayout === "Left" ? 0 : drawerLayout === "Full screen" ? width / 2 : width
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
   property int cardIndex: 0
   property real reveal: 1
   opacity: Math.min(1, reveal * 1.35)
   transform: [
     Scale {
-      origin.x: root.animMode === "Scale" ? root.width : root.width / 2
+      origin.x: root.animMode === "Scale" ? root.scaleOriginX : root.width / 2
       origin.y: 0
       xScale: root.animMode === "Scale" ? (0.82 + 0.18 * root.reveal)
             : (root.animMode === "Fan" ? (0.90 + 0.10 * root.reveal) : 1)
@@ -68,7 +72,7 @@ Item {
         : 0
     },
     Translate {
-      x: root.animMode === "Slide" ? Style.space(110) * (1 - root.reveal) : 0
+      x: root.animMode === "Slide" ? root.slideDir * Style.space(110) * (1 - root.reveal) : 0
       y: root.animMode === "Fan"
         ? -(Style.space(22) + Math.min(root.cardIndex, 5) * Style.space(38)) * (1 - root.reveal)
         : 0
