@@ -59,6 +59,8 @@ FloatingWindow {
   property string hookMapTarget: "summary"
   property var activeHookInput: null
   property bool showSampleHeaders: false
+  // Two-step confirm for destructive editor actions ("rotate" | "delete").
+  property string hookArmed: ""
   property var hookSample: null
   property int captureCountdown: 0
   property bool pickingColor: false
@@ -99,6 +101,18 @@ FloatingWindow {
       cur[parts[parts.length - 1]] = f.value !== undefined ? f.value : f.preview
     }
     return ctx
+  }
+
+  // Rendered click URL for the live preview; mirrors WebhookEngine.safeUrl.
+  readonly property string hookPreviewUrlRaw: hookDraft ? Policy.renderTemplate(hookDraft.mapping.url, hookSampleCtx) : ""
+  readonly property bool hookPreviewUrlOk: /^https?:\/\/[^\s\\\x00-\x1f]+$/i.test(hookPreviewUrlRaw)
+
+  // "" when no filter is set, otherwise "pass" or "drop" for the captured sample.
+  readonly property string hookFilterVerdict: {
+    if (!hookDraft || !hookSample) return ""
+    var p = String(hookDraft.filterPath || "").trim()
+    if (!p) return ""
+    return Policy.evaluateFilters([{ path: p, op: hookDraft.filterOp || "eq", value: String(hookDraft.filterValue || "") }], hookSampleCtx) ? "pass" : "drop"
   }
 
   readonly property string liveHookToken: {
@@ -167,7 +181,42 @@ FloatingWindow {
     })
   }
 
+  // Drop keyboard focus first so a focused field commits to the draft it
+  // belongs to, instead of keeping stale text when the draft is swapped.
+  function releaseHookFocus() {
+    activeHookInput = null
+    focusScope.forceActiveFocus()
+  }
+
+  function closeHookEditor() {
+    releaseHookFocus()
+    hookDraft = null
+    hookSecretInput = ""
+    hookArmed = ""
+    captureCountdown = 0
+  }
+
+  function setHookField(key, v) {
+    if (!hookDraft || hookDraft[key] === v) return
+    var d2 = JSON.parse(JSON.stringify(hookDraft))
+    d2[key] = v
+    hookDraft = d2
+  }
+
+  function setHookMapping(key, v) {
+    if (!hookDraft || hookDraft.mapping[key] === v) return
+    var d2 = JSON.parse(JSON.stringify(hookDraft))
+    d2.mapping[key] = v
+    hookDraft = d2
+  }
+
+  function armHook(action) {
+    hookArmed = action
+    hookArmTimer.restart()
+  }
+
   function editWebhook(h) {
+    releaseHookFocus()
     var m = h.mapping || {}
     var f0 = (h.filters && h.filters.length > 0) ? h.filters[0] : { path: "", op: "eq", value: "" }
     hookDraft = {
@@ -195,6 +244,7 @@ FloatingWindow {
     }
     hookSecretInput = ""
     hookHasSecret = false
+    hookArmed = ""
     hookMapTarget = "summary"
     activeHookInput = null
     showSampleHeaders = false
@@ -225,32 +275,33 @@ FloatingWindow {
     var k = hookMapTarget || "summary"
     var tok = k === "filterPath" ? pathStr : ("{{" + pathStr + "}}")
     if (activeHookInput && typeof activeHookInput.insertToken === "function") {
-      if (k === "filterPath") {
-        activeHookInput.setDirectText(tok)
-      } else {
-        activeHookInput.insertToken(tok)
-      }
+      if (k === "filterPath") activeHookInput.setDirectText(tok)
+      else activeHookInput.insertToken(tok)
       return
     }
-    var d2 = JSON.parse(JSON.stringify(hookDraft))
     if (k === "filterPath") {
-      d2.filterPath = tok
+      setHookField("filterPath", tok)
     } else {
-      var cur = String(d2.mapping[k] || "")
-      d2.mapping[k] = cur ? (cur + " " + tok) : tok
+      var cur = String(hookDraft.mapping[k] || "")
+      setHookMapping(k, cur ? (cur + (/\s$/.test(cur) ? "" : " ") + tok) : tok)
     }
-    hookDraft = d2
   }
 
   readonly property var hookFieldLabels: ({
-    summary: "Summary template",
-    body: "Body template",
+    summary: "Summary",
+    body: "Body",
     app: "App name",
     url: "Click URL",
     groupKey: "Group key",
     icon: "Icon name",
     filterPath: "Filter path"
   })
+
+  Timer {
+    id: hookArmTimer
+    interval: 3500
+    onTriggered: win.hookArmed = ""
+  }
 
   Timer {
     id: noticeTimer
@@ -695,6 +746,43 @@ FloatingWindow {
     }
   }
 
+  component FieldLabel: Text {
+    property bool active: false
+    textFormat: Text.PlainText
+    elide: Text.ElideRight
+    color: active ? win.accent : win.muted
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+  }
+
+  component SectionTitle: Text {
+    textFormat: Text.PlainText
+    elide: Text.ElideRight
+    color: win.ink
+    font.family: Style.font.family
+    font.pixelSize: Style.font.bodySmall
+    font.weight: Font.DemiBold
+  }
+
+  // One mapping template field. Focusing it makes it the chip insert target.
+  component HookMapField: Column {
+    id: hmf
+    property string key: ""
+    property string label: ""
+    property string placeholder: ""
+    spacing: Style.space(4)
+    FieldLabel { width: parent.width; text: hmf.label; active: win.hookMapTarget === hmf.key }
+    BoundInput {
+      width: parent.width
+      placeholder: hmf.placeholder
+      highlighted: win.hookMapTarget === hmf.key
+      boundText: win.hookDraft ? String(win.hookDraft.mapping[hmf.key] || "") : ""
+      onFocused: function(ref) { win.hookMapTarget = hmf.key; win.activeHookInput = ref }
+      onEdited: function(v) { win.setHookMapping(hmf.key, v) }
+      onCommitted: function(v) { win.setHookMapping(hmf.key, v) }
+    }
+  }
+
   component BoundInput: Rectangle {
     id: bi
     property string boundText: ""
@@ -717,6 +805,7 @@ FloatingWindow {
       biInput.text = String(val || "")
       biInput.cursorPosition = biInput.text.length
       bi.edited(biInput.text)
+      biInput.forceActiveFocus()
     }
 
     function insertToken(tok) {
@@ -751,7 +840,12 @@ FloatingWindow {
       color: bi.textColor
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
-      onActiveFocusChanged: if (activeFocus) bi.focused(bi)
+      onActiveFocusChanged: {
+        if (activeFocus) bi.focused(bi)
+        else cursorPosition = 0
+      }
+      // Unfocused inputs show the start of long values, not the scrolled tail.
+      onTextChanged: if (!activeFocus) cursorPosition = 0
       onTextEdited: bi.edited(text)
       onEditingFinished: bi.committed(text)
       Binding {
@@ -2205,7 +2299,7 @@ FloatingWindow {
                   ActionBtn {
                     label: isEditing ? "Editing" : "Edit"
                     primary: isEditing
-                    onClicked: if (isEditing) { win.hookDraft = null; win.captureCountdown = 0 } else win.editWebhook(modelData)
+                    onClicked: if (isEditing) win.closeHookEditor(); else win.editWebhook(modelData)
                   }
                   RectSwitch {
                     anchors.verticalCenter: parent.verticalCenter
@@ -2221,7 +2315,7 @@ FloatingWindow {
               id: webhookEditorCard
               visible: win.hookDraft !== null
               width: parent.width
-              height: hookEdCol.implicitHeight + Style.space(28)
+              height: hookEdCol.implicitHeight + Style.space(32)
               radius: Style.space(6)
               color: win.cardBg
               border.width: 1
@@ -2229,39 +2323,50 @@ FloatingWindow {
 
               Column {
                 id: hookEdCol
-                x: Style.space(16); y: Style.space(14)
+                // Narrow editor (the 820px window minimum): the endpoint, capture
+                // and filter rows stack so inputs keep a readable width.
+                readonly property bool narrow: width < Style.space(500)
+                x: Style.space(16); y: Style.space(16)
                 width: parent.width - Style.space(32)
-                spacing: Style.space(12)
+                spacing: Style.space(14)
 
-                // Name + Push URL
-                Row {
-                  width: parent.width; spacing: Style.space(12)
+                // ---- Endpoint: name + push URL
+                Grid {
+                  width: parent.width
+                  columns: hookEdCol.narrow ? 1 : 2
+                  columnSpacing: Style.space(12)
+                  rowSpacing: Style.space(10)
                   Column {
-                    width: parent.width * 0.36; spacing: Style.space(4)
-                    Text { text: "Webhook name"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    width: hookEdCol.narrow ? parent.width : Math.round(parent.width * 0.34)
+                    spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Webhook name" }
                     BoundInput {
                       width: parent.width
+                      placeholder: "e.g. GitHub deploys"
                       boundText: win.hookDraft ? String(win.hookDraft.name || "") : ""
-                      onEdited: function(v) { if (win.hookDraft) win.hookDraft.name = v }
-                      onCommitted: function(v) { if (win.hookDraft) win.hookDraft.name = v }
+                      onEdited: function(v) { win.setHookField("name", v) }
+                      onCommitted: function(v) { win.setHookField("name", v) }
                     }
                   }
                   Column {
-                    width: parent.width * 0.64 - Style.space(12); spacing: Style.space(4)
-                    Text { text: "Push URL (paste into external service)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    width: hookEdCol.narrow ? parent.width : parent.width - Math.round(parent.width * 0.34) - Style.space(12)
+                    spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Push URL · paste into the sending service" }
                     Row {
                       width: parent.width; spacing: Style.space(6)
                       Rectangle {
-                        width: parent.width - Style.space(146); height: Style.space(28); radius: Style.space(5)
+                        width: parent.width - copyUrlBtn.width - rotateBtn.width - Style.space(12)
+                        height: Style.space(28); radius: Style.space(5)
                         color: win.stageBg; border.width: 1; border.color: win.edge; clip: true
                         Text {
-                          anchors.fill: parent; anchors.leftMargin: Style.space(8); anchors.rightMargin: Style.space(8)
+                          anchors.fill: parent; anchors.leftMargin: Style.space(9); anchors.rightMargin: Style.space(9)
                           verticalAlignment: Text.AlignVCenter; elide: Text.ElideMiddle; textFormat: Text.PlainText
                           text: win.hookDraft ? win.webhookFullUrl(win.liveHookToken) : ""
                           color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption
                         }
                       }
                       ActionBtn {
+                        id: copyUrlBtn
                         label: "Copy"
                         onClicked: {
                           if (win.service && win.hookDraft) win.service.copyText(win.webhookFullUrl(win.liveHookToken))
@@ -2270,11 +2375,15 @@ FloatingWindow {
                         }
                       }
                       ActionBtn {
-                        label: "Rotate"
+                        id: rotateBtn
+                        label: win.hookArmed === "rotate" ? "Confirm rotate" : "Rotate"
+                        dangerTone: win.hookArmed === "rotate"
                         onClicked: {
+                          if (win.hookArmed !== "rotate") { win.armHook("rotate"); return }
+                          win.hookArmed = ""
                           if (win.service && win.hookDraft) {
                             win.service.rotateWebhookToken(win.hookDraft.id)
-                            win.testAlertNotice = "Token rotated"
+                            win.testAlertNotice = "Token rotated · the old URL stops working"
                             noticeTimer.restart()
                           }
                         }
@@ -2283,78 +2392,77 @@ FloatingWindow {
                   }
                 }
 
-                // Optional Security / Auth
+                // ---- Authentication
                 Rectangle { width: parent.width; height: 1; color: win.hairline }
                 Item {
-                  width: parent.width; height: Style.space(30)
-                  Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Optional authentication"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.Medium }
-                  SegControl {
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    options: ["None", "Header Key", "HMAC-SHA256"]
-                    current: !win.hookDraft ? "None" : (win.hookDraft.authMode === "header" ? "Header Key" : win.hookDraft.authMode === "hmac" ? "HMAC-SHA256" : "None")
-                    onPicked: function(v) {
-                      if (!win.hookDraft) return
-                      var d2 = JSON.parse(JSON.stringify(win.hookDraft))
-                      d2.authMode = v === "Header Key" ? "header" : (v === "HMAC-SHA256" ? "hmac" : "none")
-                      win.hookDraft = d2
+                  width: parent.width; height: Math.max(authTitleCol.implicitHeight, authSeg.height)
+                  Column {
+                    id: authTitleCol
+                    anchors.left: parent.left; anchors.right: authSeg.left; anchors.rightMargin: Style.space(12)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(2)
+                    SectionTitle { width: parent.width; text: "Authentication" }
+                    FieldLabel {
+                      width: parent.width; wrapMode: Text.WordWrap
+                      text: !win.hookDraft || win.hookDraft.authMode === "none" ? "Optional. Anyone with the URL can post." : win.hookDraft.authMode === "hmac" ? "Body signed with a shared secret" : "Static key sent in a header"
                     }
+                  }
+                  SegControl {
+                    id: authSeg
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    options: ["None", "Header key", "HMAC-SHA256"]
+                    current: !win.hookDraft ? "None" : (win.hookDraft.authMode === "header" ? "Header key" : win.hookDraft.authMode === "hmac" ? "HMAC-SHA256" : "None")
+                    onPicked: function(v) { win.setHookField("authMode", v === "Header key" ? "header" : (v === "HMAC-SHA256" ? "hmac" : "none")) }
                   }
                 }
 
                 Row {
+                  id: authFields
+                  readonly property bool isHmac: !!(win.hookDraft && win.hookDraft.authMode === "hmac")
                   visible: !!(win.hookDraft && win.hookDraft.authMode !== "none")
                   width: parent.width; spacing: Style.space(10)
                   Column {
-                    width: parent.width * 0.38; spacing: Style.space(4)
-                    Text {
-                      text: win.hookDraft && win.hookDraft.authMode === "hmac" ? "Signature header" : "Header name"
-                      color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
-                    }
+                    width: Math.round(parent.width * 0.34); spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: authFields.isHmac ? "Signature header" : "Header name" }
                     BoundInput {
                       width: parent.width
-                      boundText: !win.hookDraft ? "" : (win.hookDraft.authMode === "hmac" ? win.hookDraft.hmacHeader : win.hookDraft.authHeader)
-                      onEdited: function(v) {
-                        if (!win.hookDraft) return
-                        if (win.hookDraft.authMode === "hmac") win.hookDraft.hmacHeader = v
-                        else win.hookDraft.authHeader = v
-                      }
-                      onCommitted: function(v) {
-                        if (!win.hookDraft) return
-                        if (win.hookDraft.authMode === "hmac") win.hookDraft.hmacHeader = v
-                        else win.hookDraft.authHeader = v
-                      }
+                      boundText: !win.hookDraft ? "" : (authFields.isHmac ? win.hookDraft.hmacHeader : win.hookDraft.authHeader)
+                      onEdited: function(v) { win.setHookField(authFields.isHmac ? "hmacHeader" : "authHeader", v) }
+                      onCommitted: function(v) { win.setHookField(authFields.isHmac ? "hmacHeader" : "authHeader", v) }
                     }
                   }
                   Column {
-                    visible: !!(win.hookDraft && win.hookDraft.authMode === "hmac")
-                    width: parent.width * 0.20; spacing: Style.space(4)
-                    Text { text: "Prefix"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    visible: authFields.isHmac
+                    width: Math.round(parent.width * 0.18); spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Prefix" }
                     BoundInput {
                       width: parent.width
                       boundText: win.hookDraft ? String(win.hookDraft.hmacPrefix || "sha256=") : ""
-                      onEdited: function(v) { if (win.hookDraft) win.hookDraft.hmacPrefix = v }
-                      onCommitted: function(v) { if (win.hookDraft) win.hookDraft.hmacPrefix = v }
+                      onEdited: function(v) { win.setHookField("hmacPrefix", v) }
+                      onCommitted: function(v) { win.setHookField("hmacPrefix", v) }
                     }
                   }
                   Column {
-                    width: (win.hookDraft && win.hookDraft.authMode === "hmac") ? (parent.width * 0.42 - Style.space(20)) : (parent.width * 0.62 - Style.space(10))
+                    width: parent.width - Math.round(parent.width * 0.34) - Style.space(10)
+                      - (authFields.isHmac ? Math.round(parent.width * 0.18) + Style.space(10) : 0)
                     spacing: Style.space(4)
-                    Text {
-                      text: win.hookHasSecret ? "Secret (set · stored 0600)" : "Secret (required for auth · stored 0600)"
+                    FieldLabel {
+                      width: parent.width
+                      text: win.hookHasSecret ? "Secret · saved, mode 0600" : "Secret · required"
                       color: (!win.hookHasSecret && win.hookSecretInput.length === 0) ? win.warnTone : win.muted
-                      font.family: Style.font.family; font.pixelSize: Style.font.caption
                     }
                     Row {
                       width: parent.width; spacing: Style.space(6)
                       BoundInput {
-                        width: win.hookHasSecret ? (parent.width - Style.space(66)) : parent.width
+                        width: parent.width - (clearSecretBtn.visible ? clearSecretBtn.width + Style.space(6) : 0)
                         boundText: win.hookSecretInput
                         echoMode: TextInput.Password
-                        placeholder: win.hookHasSecret ? "•••••••• (leave blank to keep)" : "Enter secret..."
+                        placeholder: win.hookHasSecret ? "Leave blank to keep" : "Paste or type a secret"
                         onEdited: function(v) { win.hookSecretInput = v }
                         onCommitted: function(v) { win.hookSecretInput = v }
                       }
                       ActionBtn {
+                        id: clearSecretBtn
                         visible: win.hookHasSecret
                         label: "Clear"
                         dangerTone: true
@@ -2370,26 +2478,37 @@ FloatingWindow {
                   }
                 }
 
-                // Make.com-style Schema Capture
+                // ---- Sample payload capture
                 Rectangle { width: parent.width; height: 1; color: win.hairline }
                 Item {
-                  width: parent.width; height: Style.space(30)
+                  width: parent.width
+                  height: hookEdCol.narrow ? capTextCol.height + Style.space(8) + capBtns.height : Math.max(capTextCol.height, capBtns.height)
                   Column {
-                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                    Text { text: "Data structure capture"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.Medium }
+                    id: capTextCol
+                    width: hookEdCol.narrow ? parent.width : parent.width - capBtns.width - Style.space(12)
+                    y: hookEdCol.narrow ? 0 : Math.round((parent.height - height) / 2)
+                    spacing: Style.space(2)
+                    SectionTitle { width: parent.width; text: "Sample payload" }
                     Text {
+                      width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.PlainText
                       text: win.captureCountdown > 0
-                        ? ("Listening for POST... " + win.captureCountdown + "s remaining")
-                        : (win.hookSample && win.hookSample.fields ? (win.hookSampleBodyFields.length + " payload fields captured" + (win.hookSampleHeaderFields.length > 0 ? (" · " + win.hookSampleHeaderFields.length + " headers") : "")) : "Click Listen, then send a test POST to capture payload fields")
+                        ? ("Waiting for a POST to the push URL · " + win.captureCountdown + "s left")
+                        : (win.hookSample && win.hookSample.fields
+                          ? (win.hookSampleBodyFields.length + " payload fields" + (win.hookSampleHeaderFields.length > 0 ? (" · " + win.hookSampleHeaderFields.length + " headers") : "") + ". Click a field, then a chip to insert it.")
+                          : "Listen, then send one real or test request to map its fields.")
                       color: win.captureCountdown > 0 ? win.okTone : win.muted
                       font.family: Style.font.family; font.pixelSize: Style.font.caption
                     }
                   }
                   Row {
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: Style.space(6)
+                    id: capBtns
+                    x: hookEdCol.narrow ? 0 : parent.width - width
+                    y: hookEdCol.narrow ? capTextCol.height + Style.space(8) : Math.round((parent.height - height) / 2)
+                    spacing: Style.space(6)
                     ActionBtn {
-                      label: win.captureCountdown > 0 ? ("Listening (" + win.captureCountdown + "s)") : (win.hookSample ? "Re-determine structure" : "Listen for sample")
+                      label: win.captureCountdown > 0 ? ("Listening " + win.captureCountdown + "s") : (win.hookSample ? "Listen again" : "Listen for sample")
                       accentTone: true
+                      interactive: win.captureCountdown === 0
                       onClicked: {
                         if (win.service && win.hookDraft) {
                           win.service.startWebhookCapture(win.hookDraft.id)
@@ -2398,7 +2517,7 @@ FloatingWindow {
                       }
                     }
                     ActionBtn {
-                      label: "Copy curl"
+                      label: "Copy test curl"
                       onClicked: {
                         if (win.service && win.hookDraft) {
                           var url = win.webhookFullUrl(win.liveHookToken)
@@ -2419,43 +2538,52 @@ FloatingWindow {
                   }
                 }
 
-                // Captured field chips (payload fields first; headers optional toggle)
+                // Captured field chips (payload fields first; headers behind a toggle)
                 Flow {
-                  visible: win.hookSampleBodyFields.length > 0 || (win.showSampleHeaders && win.hookSampleHeaderFields.length > 0)
+                  id: chipFlow
+                  readonly property var allFields: win.showSampleHeaders
+                    ? win.hookSampleBodyFields.concat(win.hookSampleHeaderFields)
+                    : win.hookSampleBodyFields
+                  readonly property int cap: 24
+                  visible: allFields.length > 0
                   width: parent.width
                   spacing: Style.space(6)
                   Repeater {
-                    model: win.showSampleHeaders
-                      ? win.hookSampleBodyFields.concat(win.hookSampleHeaderFields).slice(0, 20)
-                      : win.hookSampleBodyFields.slice(0, 16)
+                    model: chipFlow.allFields.slice(0, chipFlow.cap)
                     delegate: Rectangle {
                       required property var modelData
                       readonly property bool isHdr: String(modelData.path || "").indexOf("headers.") === 0
                       height: Style.space(26)
-                      width: Math.min(Style.space(260), chipRow.implicitWidth + Style.space(16))
+                      width: chipRow.width + Style.space(18)
                       radius: Style.space(4)
-                      color: chipArea.containsMouse ? win.activeNavBg : win.stageBg
+                      color: chipArea.pressed ? win.activeNavBorder : chipArea.containsMouse ? win.activeNavBg : win.stageBg
                       border.width: 1; border.color: chipArea.containsMouse ? win.activeNavBorder : win.edge
                       Row {
                         id: chipRow
                         anchors.centerIn: parent
-                        spacing: Style.space(5)
+                        spacing: Style.space(6)
                         Text {
+                          id: chipPath
                           anchors.verticalCenter: parent.verticalCenter
+                          width: Math.min(implicitWidth, Style.space(160))
+                          elide: Text.ElideMiddle
                           textFormat: Text.PlainText
                           text: String(modelData.path || "")
                           color: isHdr ? win.muted : win.accent
                           font.family: Style.font.family
-                          font.pixelSize: Style.font.caption - 1
+                          font.pixelSize: Style.font.caption
                           font.weight: Font.DemiBold
                         }
                         Text {
                           anchors.verticalCenter: parent.verticalCenter
+                          visible: text.length > 0
+                          width: Math.min(implicitWidth, Style.space(84))
+                          elide: Text.ElideRight
                           textFormat: Text.PlainText
-                          text: String(modelData.preview || "").slice(0, 26)
+                          text: String(modelData.preview === undefined ? "" : modelData.preview).replace(/\s+/g, " ")
                           color: win.dim
                           font.family: Style.font.family
-                          font.pixelSize: Style.font.caption - 1
+                          font.pixelSize: Style.font.caption
                         }
                       }
                       MouseArea {
@@ -2465,24 +2593,37 @@ FloatingWindow {
                       }
                     }
                   }
+                  Text {
+                    visible: chipFlow.allFields.length > chipFlow.cap
+                    height: Style.space(26); verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
+                    text: "+" + (chipFlow.allFields.length - chipFlow.cap) + " more · type the path as {{body.…}}"
+                    color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption
+                  }
                 }
 
-                // Active target hint + Show headers toggle
+                // Insert target + headers toggle
                 Item {
                   visible: !!(win.hookSample && win.hookSample.fields && win.hookSample.fields.length > 0)
                   width: parent.width; height: Style.space(24)
                   Row {
-                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; spacing: Style.space(6)
+                    anchors.left: parent.left
+                    anchors.right: hdrToggle.visible ? hdrToggle.left : parent.right
+                    anchors.rightMargin: Style.space(12)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(6)
                     Text {
+                      id: insertIntoTxt
                       anchors.verticalCenter: parent.verticalCenter
                       textFormat: Text.PlainText
-                      text: "Click any field below, then click a chip to insert into:"
+                      text: "Chips insert into"
                       color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
                     }
                     Rectangle {
+                      id: targetPill
                       anchors.verticalCenter: parent.verticalCenter
                       height: Style.space(20)
-                      width: activeTargetTxt.implicitWidth + Style.space(12)
+                      width: activeTargetTxt.implicitWidth + Style.space(14)
                       radius: Style.space(4)
                       color: win.activeNavBg
                       border.width: 1; border.color: win.activeNavBorder
@@ -2490,248 +2631,235 @@ FloatingWindow {
                         id: activeTargetTxt
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
-                        text: String(win.hookFieldLabels[win.hookMapTarget] || "Summary template")
-                        color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold
+                        text: String(win.hookFieldLabels[win.hookMapTarget] || "Summary")
+                        color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.DemiBold
                       }
+                    }
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: Math.max(0, parent.width - insertIntoTxt.width - targetPill.width - Style.space(12))
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                      text: win.hookMapTarget === "filterPath" ? "· replaces path" : "· at cursor"
+                      color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption
                     }
                   }
                   ActionBtn {
+                    id: hdrToggle
                     visible: win.hookSampleHeaderFields.length > 0
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    height: Style.space(22)
-                    label: win.showSampleHeaders ? "Hide headers" : ("Headers (" + win.hookSampleHeaderFields.length + ")")
+                    height: Style.space(24)
+                    label: win.showSampleHeaders ? "Hide headers" : ("Show headers (" + win.hookSampleHeaderFields.length + ")")
                     onClicked: win.showSampleHeaders = !win.showSampleHeaders
                   }
                 }
 
-                // Live Mapped Notification Preview (evaluated against captured sample!)
+                // ---- Notification mapping
+                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                SectionTitle { width: parent.width; text: "Notification" }
+
+                // Live preview, rendered from the captured sample with the
+                // same Policy.renderTemplate/evaluateFilters the handler uses.
                 Rectangle {
+                  id: hookPreview
+                  readonly property string urg: win.hookDraft ? String(win.hookDraft.mapping.urgency || "normal") : "normal"
                   visible: !!(win.hookDraft && win.hookSample && win.hookSample.fields && win.hookSample.fields.length > 0)
                   width: parent.width
-                  height: hookPrevCol.implicitHeight + Style.space(18)
+                  height: hookPrevCol.implicitHeight + Style.space(22)
                   radius: Style.space(6)
                   color: win.stageBg
                   border.width: 1; border.color: win.edge
+                  clip: true
+                  Rectangle {
+                    x: 0; y: 0; width: Style.space(3); height: parent.height
+                    color: hookPreview.urg === "critical" ? win.danger : hookPreview.urg === "low" ? win.dim : win.accent
+                  }
                   Column {
                     id: hookPrevCol
-                    x: Style.space(12); y: Style.space(9)
-                    width: parent.width - Style.space(24)
+                    x: Style.space(15); y: Style.space(11)
+                    width: parent.width - Style.space(28)
                     spacing: Style.space(3)
-                    Text {
-                      textFormat: Text.PlainText
-                      text: "LIVE PREVIEW  ·  " + (win.hookDraft ? (Policy.renderTemplate(win.hookDraft.mapping.app, win.hookSampleCtx) || win.hookDraft.name || "Webhook") : "Webhook").toUpperCase()
-                      color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold; font.letterSpacing: 0.8
+                    Item {
+                      width: parent.width; height: Math.max(prevAppTxt.implicitHeight, verdictTxt.implicitHeight)
+                      Text {
+                        id: prevAppTxt
+                        anchors.left: parent.left
+                        anchors.right: verdictTxt.left; anchors.rightMargin: Style.space(10)
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: "PREVIEW  ·  " + (win.hookDraft ? (Policy.renderTemplate(win.hookDraft.mapping.app, win.hookSampleCtx) || win.hookDraft.name || "Webhook") : "Webhook").toUpperCase()
+                          + (hookPreview.urg !== "normal" ? ("  ·  " + hookPreview.urg.toUpperCase()) : "")
+                        color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.DemiBold; font.letterSpacing: 0.8
+                      }
+                      Text {
+                        id: verdictTxt
+                        anchors.right: parent.right
+                        visible: win.hookFilterVerdict.length > 0
+                        textFormat: Text.PlainText
+                        text: win.hookFilterVerdict === "pass" ? "Sample passes filter" : "Sample would be filtered out"
+                        color: win.hookFilterVerdict === "pass" ? win.okTone : win.warnTone
+                        font.family: Style.font.family; font.pixelSize: Style.font.caption
+                      }
                     }
                     Text {
                       width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
-                      text: win.hookDraft ? (Policy.renderTemplate(win.hookDraft.mapping.summary, win.hookSampleCtx) || win.hookDraft.name || "(empty summary)") : ""
-                      color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold
+                      text: win.hookDraft ? (Policy.renderTemplate(win.hookDraft.mapping.summary, win.hookSampleCtx) || win.hookDraft.name || "Webhook") : ""
+                      color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.body; font.weight: Font.DemiBold
                     }
                     Text {
-                      width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
-                      text: win.hookDraft ? (Policy.renderTemplate(win.hookDraft.mapping.body, win.hookSampleCtx) || "(no body mapped)") : ""
-                      color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
+                      width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight; textFormat: Text.PlainText
+                      readonly property string rendered: win.hookDraft ? Policy.renderTemplate(win.hookDraft.mapping.body, win.hookSampleCtx) : ""
+                      text: rendered || "No body mapped"
+                      color: rendered ? win.muted : win.dim
+                      font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
+                    }
+                    Text {
+                      visible: win.hookDraft !== null && String(win.hookDraft.mapping.url || "").trim().length > 0
+                      width: parent.width; elide: Text.ElideMiddle; textFormat: Text.PlainText
+                      topPadding: Style.space(2)
+                      text: win.hookPreviewUrlOk ? ("Opens " + win.hookPreviewUrlRaw)
+                        : (win.hookPreviewUrlRaw ? ("Click URL ignored, not http(s): " + win.hookPreviewUrlRaw) : "Click URL renders empty for this sample")
+                      color: win.hookPreviewUrlOk ? win.accent : win.warnTone
+                      font.family: Style.font.family; font.pixelSize: Style.font.caption
                     }
                   }
                 }
 
                 Grid {
+                  id: mapGrid
                   width: parent.width
                   columns: 2
                   columnSpacing: Style.space(14)
-                  rowSpacing: Style.space(8)
-                  readonly property real colW: (width - Style.space(14)) / 2
+                  rowSpacing: Style.space(10)
+                  readonly property real colW: Math.floor((width - columnSpacing) / 2)
 
+                  HookMapField { width: mapGrid.colW; key: "summary"; label: "Summary"; placeholder: "{{body.title}}" }
+                  HookMapField { width: mapGrid.colW; key: "body"; label: "Body"; placeholder: "{{body.message}}" }
+                  HookMapField { width: mapGrid.colW; key: "app"; label: "App name · optional"; placeholder: "Defaults to the webhook name" }
+                  HookMapField { width: mapGrid.colW; key: "url"; label: "Click URL · http(s)"; placeholder: "{{body.html_url}}" }
+                  HookMapField { width: mapGrid.colW; key: "groupKey"; label: "Group key · optional"; placeholder: "{{body.repository.name}}" }
+                  HookMapField { width: mapGrid.colW; key: "icon"; label: "Icon name · optional"; placeholder: "dialog-information" }
                   Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Summary template"; color: win.hookMapTarget === "summary" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                    BoundInput {
-                      width: parent.width; placeholder: "{{body.title}}"
-                      highlighted: win.hookMapTarget === "summary"
-                      boundText: win.hookDraft ? String(win.hookDraft.mapping.summary || "") : ""
-                      onFocused: function(ref) { win.hookMapTarget = "summary"; win.activeHookInput = ref }
-                      onEdited: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.summary = v; win.hookDraft = d2 } }
-                      onCommitted: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.summary = v; win.hookDraft = d2 } }
-                    }
-                  }
-                  Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Body template"; color: win.hookMapTarget === "body" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                    BoundInput {
-                      width: parent.width; placeholder: "{{body.message}}"
-                      highlighted: win.hookMapTarget === "body"
-                      boundText: win.hookDraft ? String(win.hookDraft.mapping.body || "") : ""
-                      onFocused: function(ref) { win.hookMapTarget = "body"; win.activeHookInput = ref }
-                      onEdited: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.body = v; win.hookDraft = d2 } }
-                      onCommitted: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.body = v; win.hookDraft = d2 } }
-                    }
-                  }
-                  Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "App name (optional)"; color: win.hookMapTarget === "app" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                    BoundInput {
-                      width: parent.width; placeholder: "Defaults to webhook name"
-                      highlighted: win.hookMapTarget === "app"
-                      boundText: win.hookDraft ? String(win.hookDraft.mapping.app || "") : ""
-                      onFocused: function(ref) { win.hookMapTarget = "app"; win.activeHookInput = ref }
-                      onEdited: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.app = v; win.hookDraft = d2 } }
-                      onCommitted: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.app = v; win.hookDraft = d2 } }
-                    }
-                  }
-                  Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Click URL template (http/https)"; color: win.hookMapTarget === "url" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                    BoundInput {
-                      width: parent.width; placeholder: "{{body.html_url}}"
-                      highlighted: win.hookMapTarget === "url"
-                      boundText: win.hookDraft ? String(win.hookDraft.mapping.url || "") : ""
-                      onFocused: function(ref) { win.hookMapTarget = "url"; win.activeHookInput = ref }
-                      onEdited: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.url = v; win.hookDraft = d2 } }
-                      onCommitted: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.url = v; win.hookDraft = d2 } }
-                    }
-                  }
-                  Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Group key template (optional)"; color: win.hookMapTarget === "groupKey" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                    BoundInput {
-                      width: parent.width; placeholder: "{{body.repository.name}}"
-                      highlighted: win.hookMapTarget === "groupKey"
-                      boundText: win.hookDraft ? String(win.hookDraft.mapping.groupKey || "") : ""
-                      onFocused: function(ref) { win.hookMapTarget = "groupKey"; win.activeHookInput = ref }
-                      onEdited: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.groupKey = v; win.hookDraft = d2 } }
-                      onCommitted: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.groupKey = v; win.hookDraft = d2 } }
-                    }
-                  }
-                  Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Icon name (optional)"; color: win.hookMapTarget === "icon" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                    BoundInput {
-                      width: parent.width; placeholder: "dialog-information"
-                      highlighted: win.hookMapTarget === "icon"
-                      boundText: win.hookDraft ? String(win.hookDraft.mapping.icon || "") : ""
-                      onFocused: function(ref) { win.hookMapTarget = "icon"; win.activeHookInput = ref }
-                      onEdited: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.icon = v; win.hookDraft = d2 } }
-                      onCommitted: function(v) { if (win.hookDraft) { var d2 = JSON.parse(JSON.stringify(win.hookDraft)); d2.mapping.icon = v; win.hookDraft = d2 } }
-                    }
-                  }
-                  Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Urgency"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    width: mapGrid.colW; spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Urgency" }
                     SegControl {
                       options: ["low", "normal", "critical"]
                       current: win.hookDraft ? String(win.hookDraft.mapping.urgency || "normal") : "normal"
-                      onPicked: function(v) {
-                        if (!win.hookDraft) return
-                        var d2 = JSON.parse(JSON.stringify(win.hookDraft))
-                        d2.mapping.urgency = v
-                        win.hookDraft = d2
-                      }
+                      onPicked: function(v) { win.setHookMapping("urgency", v) }
                     }
                   }
                   Column {
-                    width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Workspace target (0 = active)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    width: mapGrid.colW; spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Workspace · 0 = active" }
                     StepperBox {
                       value: win.hookDraft ? Number(win.hookDraft.mapping.workspace || 0) : 0
                       minVal: 0; maxVal: 6; step: 1; suffix: ""
-                      onChanged: function(v) {
-                        if (!win.hookDraft) return
-                        var d2 = JSON.parse(JSON.stringify(win.hookDraft))
-                        d2.mapping.workspace = v
-                        win.hookDraft = d2
-                      }
+                      onChanged: function(v) { win.setHookMapping("workspace", v) }
                     }
                   }
                 }
 
-                // Optional Filter Rule
-                Row {
-                  width: parent.width; spacing: Style.space(8)
+                // ---- Delivery filter
+                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                Column {
+                  width: parent.width; spacing: Style.space(2)
+                  SectionTitle { width: parent.width; text: "Only deliver when" }
+                  FieldLabel { width: parent.width; text: "Optional. Leave the path empty to deliver every request." }
+                }
+                Flow {
+                  id: filterRow
+                  // The operator keeps its natural width; path and value share the
+                  // rest. Narrow: path takes a full row, operator + value below.
+                  readonly property real flexW: width - opSeg.width - spacing * 2
+                  readonly property real pathW: hookEdCol.narrow ? width : Math.round(flexW * 0.55)
+                  readonly property real valueW: hookEdCol.narrow ? width - opSeg.width - spacing : flexW - pathW
+                  width: parent.width; spacing: Style.space(10)
                   Column {
-                    width: parent.width * 0.40; spacing: Style.space(3)
-                    Text { text: "Filter path (optional)"; color: win.hookMapTarget === "filterPath" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    width: filterRow.pathW; spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Field path"; active: win.hookMapTarget === "filterPath" }
                     BoundInput {
-                      width: parent.width; placeholder: "e.g. body.action"
+                      width: parent.width; placeholder: "body.action"
                       highlighted: win.hookMapTarget === "filterPath"
                       boundText: win.hookDraft ? String(win.hookDraft.filterPath || "") : ""
                       onFocused: function(ref) { win.hookMapTarget = "filterPath"; win.activeHookInput = ref }
-                      onEdited: function(v) { if (win.hookDraft) win.hookDraft.filterPath = v }
-                      onCommitted: function(v) { if (win.hookDraft) win.hookDraft.filterPath = v }
+                      onEdited: function(v) { win.setHookField("filterPath", v) }
+                      onCommitted: function(v) { win.setHookField("filterPath", v) }
                     }
                   }
                   Column {
-                    width: parent.width * 0.24; spacing: Style.space(3)
-                    Text { text: "Operator"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    width: opSeg.width; spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Operator" }
                     SegControl {
+                      id: opSeg
                       options: ["eq", "neq", "contains"]
                       current: win.hookDraft ? String(win.hookDraft.filterOp || "eq") : "eq"
-                      onPicked: function(v) {
-                        if (!win.hookDraft) return
-                        var d2 = JSON.parse(JSON.stringify(win.hookDraft))
-                        d2.filterOp = v
-                        win.hookDraft = d2
-                      }
+                      onPicked: function(v) { win.setHookField("filterOp", v) }
                     }
                   }
                   Column {
-                    width: parent.width * 0.36 - Style.space(16); spacing: Style.space(3)
-                    Text { text: "Expected value"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    width: filterRow.valueW; spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: "Value" }
                     BoundInput {
-                      width: parent.width; placeholder: "e.g. opened"
+                      width: parent.width; placeholder: "opened"
                       boundText: win.hookDraft ? String(win.hookDraft.filterValue || "") : ""
-                      onEdited: function(v) { if (win.hookDraft) win.hookDraft.filterValue = v }
-                      onCommitted: function(v) { if (win.hookDraft) win.hookDraft.filterValue = v }
+                      onEdited: function(v) { win.setHookField("filterValue", v) }
+                      onCommitted: function(v) { win.setHookField("filterValue", v) }
                     }
                   }
                 }
 
-                // Editor Footer
+                // ---- Footer: destructive action kept apart from Save
                 Rectangle { width: parent.width; height: 1; color: win.hairline }
                 Item {
-                  width: parent.width; height: Style.space(30)
+                  width: parent.width; height: Style.space(28)
+                  ActionBtn {
+                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                    label: win.hookArmed === "delete" ? "Click again to delete" : "Delete webhook"
+                    dangerTone: true
+                    onClicked: {
+                      if (win.hookArmed !== "delete") { win.armHook("delete"); return }
+                      var hid = win.hookDraft ? win.hookDraft.id : ""
+                      win.closeHookEditor()
+                      if (win.service && hid) win.service.deleteWebhook(hid)
+                      win.testAlertNotice = "Webhook deleted"
+                      noticeTimer.restart()
+                    }
+                  }
                   Row {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: Style.space(8)
                     ActionBtn {
-                      label: "Delete"; dangerTone: true
-                      onClicked: {
-                        if (win.service && win.hookDraft) win.service.deleteWebhook(win.hookDraft.id)
-                        win.hookDraft = null
-                        win.captureCountdown = 0
-                      }
-                    }
-                    ActionBtn {
                       label: "Cancel"
-                      onClicked: { win.hookDraft = null; win.captureCountdown = 0 }
+                      onClicked: win.closeHookEditor()
                     }
                     ActionBtn {
                       label: "Save webhook"; primary: true
                       onClicked: {
-                        if (win.service && win.hookDraft) {
+                        win.releaseHookFocus()
+                        var d = win.hookDraft
+                        if (win.service && d) {
                           var f = []
-                          if (String(win.hookDraft.filterPath || "").trim().length > 0) {
-                            f.push({ path: win.hookDraft.filterPath.trim(), op: win.hookDraft.filterOp || "eq", value: String(win.hookDraft.filterValue || "") })
+                          if (String(d.filterPath || "").trim().length > 0) {
+                            f.push({ path: String(d.filterPath).trim(), op: d.filterOp || "eq", value: String(d.filterValue || "") })
                           }
                           win.service.upsertWebhook({
-                            id: win.hookDraft.id,
-                            name: String(win.hookDraft.name || "Webhook").trim() || "Webhook",
-                            enabled: win.hookDraft.enabled,
-                            authMode: win.hookDraft.authMode,
-                            authHeader: win.hookDraft.authHeader,
-                            hmacHeader: win.hookDraft.hmacHeader,
-                            hmacPrefix: win.hookDraft.hmacPrefix,
-                            mapping: win.hookDraft.mapping,
+                            id: d.id,
+                            name: String(d.name || "Webhook").trim() || "Webhook",
+                            enabled: d.enabled,
+                            authMode: d.authMode,
+                            authHeader: d.authHeader,
+                            hmacHeader: d.hmacHeader,
+                            hmacPrefix: d.hmacPrefix,
+                            mapping: d.mapping,
                             filters: f
                           })
-                          if (win.hookSecretInput.length > 0) {
-                            win.service.setWebhookSecret(win.hookDraft.id, win.hookSecretInput)
-                            win.hookSecretInput = ""
-                          }
-                          win.testAlertNotice = "Webhook saved"
+                          var addedSecret = win.hookSecretInput.length > 0
+                          if (addedSecret) win.service.setWebhookSecret(d.id, win.hookSecretInput)
+                          win.testAlertNotice = (d.authMode !== "none" && !addedSecret && !win.hookHasSecret)
+                            ? "Saved · set a secret, or requests get 401"
+                            : "Webhook saved"
                           noticeTimer.restart()
                         }
-                        win.hookDraft = null
-                        win.hookSecretInput = ""
-                        win.captureCountdown = 0
+                        win.closeHookEditor()
                       }
                     }
                   }
