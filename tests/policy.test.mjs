@@ -398,3 +398,30 @@ test("shortcuts normalize safely, default to non-conflicting combos, and persist
   assert.equal(pol.shortcuts.muteWorkspace, "")
   assert.equal(pol.profiles[0].shortcut, "SUPER + ALT + 1")
 })
+
+test("popupsEnabled hides banners while keeping sound and history", () => {
+  const pol = Policy.defaultPolicy()
+  pol.general.popupsEnabled = false
+  const now = new Date(2026, 10, 25, 14, 0, 0).getTime()
+  const res = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack", sourcePage: 1 }, pol, now, true, 1)
+  assert.equal(res.showBanner, false)
+  assert.equal(res.playSound, true)
+  assert.equal(res.reason, "popups-disabled")
+})
+
+test("workspace badgeStyle normalizes to Dot, Count, Glow, or Ring and propagates to summary", () => {
+  assert.equal(Policy.defaultPolicy().workspace.badgeStyle, "Dot")
+  for (const style of ["Dot", "Count", "Glow", "Ring"]) {
+    assert.equal(Policy.normalizePolicy({ workspace: { badgeStyle: style } }).workspace.badgeStyle, style)
+  }
+  assert.equal(Policy.normalizePolicy({ workspace: { badgeStyle: "count" } }).workspace.badgeStyle, "Count")
+  assert.equal(Policy.normalizePolicy({ workspace: { badgeStyle: "glow" } }).workspace.badgeStyle, "Glow")
+  assert.equal(Policy.normalizePolicy({ workspace: { badgeStyle: "ring" } }).workspace.badgeStyle, "Ring")
+  assert.equal(Policy.normalizePolicy({ workspace: { badgeStyle: "invalid" } }).workspace.badgeStyle, "Dot")
+
+  const pol = Policy.normalizePolicy({ workspace: { showOnSwitcher: true, badgeStyle: "Count" } })
+  const summary = Policy.summarizeWorkspaceUnread([{ key: "k1", sourcePage: 2, ts: 200, live: true }], 100, pol)
+  assert.equal(summary.showOnSwitcher, true)
+  assert.equal(summary.badgeStyle, "Count")
+  assert.equal(summary.unreadByPage["2"], 1)
+})

@@ -576,11 +576,17 @@ Item {
         // ===================================================== General
         Section {
           visible: view.tab === 0
-          title: "Behavior"
+          title: "Notification types & behavior"
           Group {
             SettingRow {
-              title: "Notification sounds"
+              title: "Show popups"
+              subtitle: "Display live banners on screen (off keeps alerts in drawer only)"
               rule: false
+              PillToggle { label: parent.parent.title; checked: view.panelRoot.popupsEnabled; onToggled: function(v) { view.generalField("popupsEnabled", v) } }
+            }
+            SettingRow {
+              title: "Play sound"
+              subtitle: "Play a subtle sound on new notifications"
               PillToggle { label: parent.parent.title; checked: view.panelRoot.soundEnabled; onToggled: function(v) { view.generalField("soundEnabled", v) } }
             }
             SettingRow {
@@ -659,8 +665,30 @@ Item {
               PillToggle { label: parent.parent.title; checked: !!wsSection.ws.currentPageOnly; onToggled: function(v) { view.service.setCurrentPageOnly(v) } }
             }
             SettingRow {
-              title: "Badge on workspace switcher"
+              title: "Show workspace badges"
+              subtitle: "Show unread notification indicators on the workspace switcher"
               PillToggle { label: parent.parent.title; checked: wsSection.ws.showOnSwitcher !== false; onToggled: function(v) { view.service.setShowOnSwitcher(v) } }
+            }
+            Item {
+              width: parent.width
+              height: wsStyleCol.implicitHeight + Style.space(20)
+              opacity: wsSection.ws.showOnSwitcher !== false ? 1 : 0.45
+              Hairline {}
+              Column {
+                id: wsStyleCol
+                x: view.inset
+                y: Style.space(10)
+                width: parent.width - 2 * view.inset
+                spacing: Style.space(8)
+                Label2 { text: "Workspace badge style" }
+                Segmented {
+                  width: parent.width
+                  enabled: wsSection.ws.showOnSwitcher !== false
+                  options: ["Dot","Count","Glow","Ring"]
+                  current: wsSection.ws.badgeStyle || "Dot"
+                  onPicked: function(v) { view.service.setWorkspaceBadgeStyle(v) }
+                }
+              }
             }
             Item {
               id: muteBlock

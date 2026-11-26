@@ -175,6 +175,14 @@ Item {
     syncWorkspaceState()
   }
 
+  function setWorkspaceBadgeStyle(styleName) {
+    var next = Policy.normalizePolicy(policy)
+    next.workspace.badgeStyle = ["Dot", "Count", "Glow", "Ring"].indexOf(styleName) >= 0 ? styleName : "Dot"
+    policy = next
+    savePolicy()
+    syncWorkspaceState()
+  }
+
   readonly property var statusSummary: Policy.summarizeStatus(policy, nowTick)
   readonly property bool doNotDisturb: !!(statusSummary && statusSummary.muted)
 

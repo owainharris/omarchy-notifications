@@ -30,6 +30,7 @@ Panel {
   readonly property string badge: svc && svc.policy.general.badge !== undefined ? svc.policy.general.badge : setting("badge", "Count")
   readonly property int keepDays: svc && svc.policy.general.keepDays !== undefined ? svc.policy.general.keepDays : setting("keepDays", 14)
   readonly property int maxItems: svc && svc.policy.general.maxItems !== undefined ? svc.policy.general.maxItems : setting("maxItems", 400)
+  readonly property bool popupsEnabled: svc && svc.policy.general.popupsEnabled !== undefined ? svc.policy.general.popupsEnabled : setting("popupsEnabled", true)
   readonly property bool soundEnabled: svc && svc.policy.general.soundEnabled !== undefined ? svc.policy.general.soundEnabled : setting("soundEnabled", true)
   readonly property int bannerDurationMs: svc && svc.policy.general.bannerDurationMs !== undefined ? svc.policy.general.bannerDurationMs : setting("bannerDurationMs", 7000)
   readonly property bool keepBannersUntilActed: svc && svc.policy.general.keepBannersUntilActed !== undefined ? svc.policy.general.keepBannersUntilActed : setting("keepBannersUntilActed", false)
