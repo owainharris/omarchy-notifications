@@ -14,18 +14,20 @@ Item {
   property string findings: ""
   property bool received: false
   property int serial: 0
+  property int brokerEpoch: 0
   property var revoked: ({})
   property var removing: ({})
   function send(message) {
-    if (!broker.running) { status = "Plugin host unavailable"; return }
+    if (!broker.running) { status = "Plugin host unavailable"; return false }
     broker.write(JSON.stringify(message) + "\n")
+    return true
   }
   function manage(op, owner, fields) {
-    var ticket = ++serial
+    if (!broker.running) { status = "Plugin host unavailable"; return }
     var row = rows.find(r => r.manifest.id === owner)
     if (op === "command" && (!row || !active(row))) return
-    if (op === "approval" && !fields.enabled) revoked[owner] = ticket
-    if (op === "remove" || op === "toggle" || op === "restart") removing[owner] = ticket
+    var ticket = ++serial
+    Rules.recordGuard(revoked, removing, op, owner, row, fields, ticket, brokerEpoch)
     send(Object.assign({op:op,owner:owner,ticket:ticket,session:row ? row.session : ""},fields || {}))
   }
   function stage(path) {
@@ -40,10 +42,7 @@ Item {
   function event(entry, updated, decision) {
     var sessions = rows.filter(r => active(r) && r.manifest.entrypoint).map(r => r.session)
     if (!sessions.length) return
-    send({op:"event",sessions:sessions,name:updated ? "notification.updated" : "notification.created",
-      data:{key:entry.key,revision:entry.revision || 1,appKey:service.pluginAppKey(entry),
-        source:entry.source,category:entry.category,isMedia:!!entry.isMedia,urgency:entry.urgency,
-        summary:entry.summary,body:entry.body,actions:(entry.actions || []).slice(0,32).map(a => ({id:String(a.id).slice(0,80),label:a.label})),decisions:decision}})
+    send(Rules.buildEvent(sessions, entry, updated, service.pluginAppKey(entry), decision))
   }
   function cleanEntries() {
     if (!received) return
@@ -57,12 +56,13 @@ Item {
       viewModels = nextModels
       rows = msg.rows
       received = true
+      var replay = Rules.reconcileGuards(revoked, removing, rows, brokerEpoch, broker.running)
+      for (var pendingOp of replay) manage(pendingOp.op, pendingOp.owner, pendingOp.fields)
       cleanEntries()
     }
     if (msg.status !== undefined) {
       status = msg.status
-      for (var guards of [revoked,removing])
-        for (var owner of Object.keys(guards)) if (guards[owner] === msg.acknowledged) delete guards[owner]
+      Rules.acknowledgeGuards(revoked, removing, msg.acknowledged)
     }
     if (msg.review !== undefined) review = msg.review
     if (msg.modelUpdate) {
@@ -94,7 +94,11 @@ Item {
     running: true
     stdout: SplitParser { onRead: line => bridge.message(JSON.parse(line)) }
     onExited: (code,status) => {
+      bridge.brokerEpoch = bridge.brokerEpoch + 1
       bridge.rows = []
+      bridge.viewModels = ({})
+      bridge.review = null
+      bridge.findings = ""
       bridge.received = false
       bridge.status = "Plugin host stopped (" + code + ")"
       retry.start()

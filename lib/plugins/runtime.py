@@ -135,7 +135,8 @@ class Worker:
                 and any(c["id"] == extra for c in self.manifest["commands"]),
                 "invalid",
             )
-            self.host.bind(row, key, value, extra)
+            await self.host.bind(row, key, value, extra)
+            return True
         elif method in ("notifications.post", "approvals.resolve"):
             require(self.active, "unavailable")
             if method == "notifications.post":
