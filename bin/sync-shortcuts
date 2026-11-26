@@ -106,7 +106,7 @@ def verify_bindings(rows):
             matches = [item for item in live if not item.get("submap") and item["modmask"] == mask
                        and item["key"].upper() == parts[-1].upper()]
             label = "WatchOut plugin: " + row["manifest"]["id"] + ": " + binding["command"]
-            expected.add((label, mask, parts[-1].upper()))
+            expected.add((label, mask, parts[-1].upper(), ""))
             if not matches:
                 raise ValueError("Shortcut missing. Load hypr.kudos-notifications-shortcuts from your Hyprland bindings.lua.")
             if len(matches) != 1 or matches[0]["description"] != label:
@@ -114,7 +114,7 @@ def verify_bindings(rows):
 
     for item in live:
         if str(item.get("description", "")).startswith("WatchOut plugin: "):
-            identity = (item.get("description"), item.get("modmask"), item.get("key", "").upper())
+            identity = (item.get("description"), item.get("modmask"), item.get("key", "").upper(), item.get("submap") or "")
             if identity not in expected:
                 raise ValueError("Waiting for removed plugin shortcut: " + str(identity[0]))
 

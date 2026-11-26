@@ -144,6 +144,12 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             run.return_value.stdout = json.dumps(live)
             with self.assertRaisesRegex(ValueError, "removed plugin shortcut"):
                 adapter.verify_bindings([])
+            row = {"enabled": True, "error": "", "manifest": {"id": "example.build-desk"},
+                   "bindings": {"last": {"combo": "SUPER + ALT + B", "command": "last"}}}
+            adapter.verify_bindings([row])
+            run.return_value.stdout = json.dumps(live + [dict(live[0], submap="menu")])
+            with self.assertRaisesRegex(ValueError, "removed plugin shortcut"):
+                adapter.verify_bindings([row])
             run.return_value.stdout = "[]"
             adapter.verify_bindings([])
 
