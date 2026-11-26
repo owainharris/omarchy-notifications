@@ -116,6 +116,12 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         await self.host.dispatch(dict(op="remove", owner="example.build-desk"))
         self.assertTrue(marker.exists())
 
+    async def test_non_regular_source(self):
+        path = self.root / "pipe.json"
+        os.mkfifo(path)
+        with self.assertRaisesRegex(ValueError, "regular package file"):
+            await self.stage(path)
+
     async def test_invalid_archive(self):
         path = self.root / "invalid.zip"
         with zipfile.ZipFile(path, "w") as out:

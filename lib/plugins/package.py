@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import stat
 import zipfile
@@ -46,7 +47,11 @@ def object_fields(pairs):
 
 
 def inspect_package(path, destination):
-    with Path(path).open("rb") as stream:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        require(
+            stat.S_ISREG(os.fstat(stream.fileno()).st_mode),
+            "Choose a regular package file",
+        )
         data = stream.read(LIMIT + 1)
     require(len(data) <= LIMIT, "Package exceeds 8 MiB")
     if Path(path).suffix.lower() == ".zip":
