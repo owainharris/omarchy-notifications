@@ -583,9 +583,13 @@ Panel {
       return availableCardHeight
     }
 
+    readonly property real maxCardHeight: root.listHeight > 0
+      ? Math.min(Style.space(root.listHeight), panel.usableCardHeight)
+      : panel.usableCardHeight
+
     contentHeight: Math.round(Math.min(
       Math.max(panel.verticalContentInset, panelCol.implicitHeight + panel.verticalContentInset),
-      root.listHeight > 0 ? Math.min(Style.space(root.listHeight), panel.usableCardHeight) : panel.usableCardHeight
+      panel.maxCardHeight
     ))
 
     // Drawer background: theme surface or custom color at the chosen opacity,
@@ -1050,7 +1054,10 @@ Panel {
         Flickable {
           id: focusFlick
           width: parent.width
-          readonly property int maxH: Style.space(root.listHeight > 0 ? root.listHeight : 640)
+          readonly property real maxH: Math.max(
+            Style.space(120),
+            panel.maxCardHeight - panel.verticalContentInset - focusView.y - focusFlick.y - Style.space(8)
+          )
           readonly property real contentH: Math.max(focusCol.implicitHeight, focusCol.childrenRect.height)
           height: Math.min(contentH, maxH)
           implicitHeight: height
@@ -1148,7 +1155,10 @@ Panel {
         id: groupFlick
         visible: !root.settingsOpen && root.groups.length > 0 && !root.focusedGroup
         width: parent.width
-        readonly property int maxH: Style.space(root.listHeight > 0 ? root.listHeight : 640)
+        readonly property real maxH: Math.max(
+          Style.space(120),
+          panel.maxCardHeight - panel.verticalContentInset - groupFlick.y - Style.space(8)
+        )
         readonly property real contentH: Math.max(groupCol.implicitHeight, groupCol.height, groupCol.childrenRect.height)
         height: Math.min(contentH, maxH)
         implicitHeight: height
