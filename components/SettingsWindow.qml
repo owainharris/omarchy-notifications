@@ -59,6 +59,7 @@ FloatingWindow {
     { id: "apps",       group: 0, glyph: "\u{f003b}", title: "Apps & Rules",       subtitle: "Per-app mute, stacking vs coalescing, and Focus allowlist", keywords: "apps rules mute coalesce stack allow focus break through" },
     { id: "webhooks",   group: 0, glyph: "\u{f0628}", title: "Webhooks",           subtitle: "Turn requests from other services into notifications, privately or through Tailscale Funnel", keywords: "webhooks http listener tailscale funnel auth header hmac secret capture sample mapping template filter" },
     { id: "actions",    group: 0, glyph: "\u{f140c}", title: strings.t("actions.pane.title"), subtitle: strings.t("actions.pane.subtitle"), keywords: "actions automation rules run auto trigger match regex script ai agent approve clipboard copy forward webhook cooldown rate limit" },
+    { id: "plugins", group: 0, glyph: "\u2699", title: "Plugins", subtitle: "Install local packages and manage plugin priority", keywords: "lua import zip plugins extensions approval" },
     { id: "appearance", group: 1, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Bar icon, theme, drawer, motion, and card geometry", keywords: "bar icon bell eye radar mark theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none padding radius gap group border thickness reset" },
     { id: "shortcuts",  group: 1, glyph: "\u{f030c}", title: "Shortcuts",          subtitle: "Global Hyprland keybindings and active profile hotkeys", keywords: "shortcuts hotkeys keybindings hyprland mute all workspace profile" }
   ]
@@ -2365,6 +2366,13 @@ FloatingWindow {
                 font.pixelSize: Style.font.caption
               }
             }
+          }
+
+          PluginSettings {
+            visible: win.activePane === "plugins"
+            width: parent.width
+            bridge: win.service.plugins
+            ink: win.ink
           }
 
           // ========================================================== PANE 0: GENERAL

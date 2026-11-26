@@ -195,6 +195,7 @@ async function serviceHarness(r) {
   let now = 100000
   const s = vm.createContext({Policy:policyLib,Actions,entries:[],policy:Policy.normalizePolicy({actions:{version:1,rules:[r]}}),
     actionQueue:[],actionApprovals:[],actionActive:[],actionStarts:{},actionSkippedCount:0,actionSequence:0,
+    pluginBridge:{decide(){return {}},event(){}},pluginAppKey(){return ""},
     maxItems:400,service:{currentPage:1},soundEnabled:false,bannerDurationMs:1000,keepBannersUntilActed:false,
     keySeed:0,nowTick:0,showBanner(){},removeThumb(){},
     disabledRegex:{},actionRegexCache:{},saveHistory(){},Date:{now:() => now},
