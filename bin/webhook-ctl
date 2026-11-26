@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+state = Path(os.environ.get("XDG_STATE_HOME", Path.home()/".local/state"))/"kudos-notifications"
+units = Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config"))/"systemd/user"
+socket = "kudos-notify-webhook.socket"
+service = "kudos-notify-webhook.service"
+
+
+def read(path, fallback):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return fallback
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, path)
+
+
+def systemctl(*args, check=True):
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, check=check, timeout=15).returncode
+
+
+def tailscale(*args):
+    try:
+        return json.loads(subprocess.check_output(["tailscale", *args, "--json"], stderr=subprocess.DEVNULL, timeout=2)) or {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def status():
+    port = read(state/"policy.json", {}).get("webhooks", {}).get("port", 8787)
+    if (units/socket).exists():
+        match = re.search(r"^ListenStream=127\.0\.0\.1:(\d+)$", (units/socket).read_text(), re.M)
+        if match:
+            port = int(match[1])
+    host = tailscale("status").get("Self", {}).get("DNSName", "").rstrip(".")
+    config = tailscale("serve", "status") if host else {}
+    local = f"http://127.0.0.1:{port}"
+    base = local
+    funnel = False
+    for endpoint, web in (config.get("Web") or {}).items():
+        name, _, https_port = endpoint.rpartition(":")
+        proxy = web.get("Handlers", {}).get("/", {}).get("Proxy", "").rstrip("/")
+        if name == host and proxy in (local, f"http://localhost:{port}"):
+            base = "https://" + (host if https_port == "443" else endpoint)
+            funnel = bool((config.get("AllowFunnel") or {}).get(endpoint))
+            break
+    return dict(enabled=systemctl("is-enabled", socket, check=False) == 0,
+                socketActive=systemctl("is-active", socket, check=False) == 0,
+                serviceActive=systemctl("is-active", service, check=False) == 0,
+                port=port, tailscaleHost=host, funnelActive=funnel, suggestedBaseUrl=base)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("enable").add_argument("--port", type=int, default=8787)
+    for cmd in ["status", "disable", "token"]:
+        sub.add_parser(cmd)
+    for cmd in ["capture", "sample", "secret-set", "secret-delete", "secret-has"]:
+        p = sub.add_parser(cmd)
+        p.add_argument("id")
+        if cmd == "capture":
+            p.add_argument("--seconds", type=int, default=60)
+    args = parser.parse_args()
+    if hasattr(args, "id") and not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", args.id):
+        parser.error("invalid webhook id")
+    if args.cmd == "token":
+        return secrets.token_urlsafe(24)
+    if args.cmd == "status":
+        return status()
+    if args.cmd == "enable":
+        if not 1 <= args.port <= 65535:
+            parser.error("invalid port")
+        executable = Path(__file__).resolve().with_name("kudos-notify-webhook")
+        write(units/service, f'[Unit]\nDescription=Notification webhook handler\nRequires={socket}\nAfter={socket}\n[Service]\nExecStart="{executable}"\nNoNewPrivileges=true\nUMask=0077\n')
+        write(units/socket, f"[Unit]\nDescription=Loopback notification webhooks\n[Socket]\nListenStream=127.0.0.1:{args.port}\n[Install]\nWantedBy=sockets.target\n")
+        systemctl("daemon-reload")
+        systemctl("stop", socket, service)
+        systemctl("enable", "--now", socket)
+    elif args.cmd == "disable":
+        if (units/socket).exists():
+            systemctl("disable", "--now", socket)
+            systemctl("stop", service)
+    elif args.cmd == "sample":
+        return read(state/"webhook-samples"/(args.id+".json"), None)
+    elif args.cmd == "capture":
+        write(state/"webhook-capture.json", json.dumps(dict(id=args.id, requestId=secrets.token_hex(16), expiresAt=int(time.time()*1000) + 1000*max(1,min(300,args.seconds)))))
+    else:
+        state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (state/"webhook-secrets.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            path = state/"webhook-secrets.json"
+            values = read(path, {})
+            if args.cmd == "secret-has":
+                return bool(values.get(args.id))
+            if args.cmd == "secret-set":
+                value = sys.stdin.read(8193).removesuffix("\n")
+                if not value or len(value) > 8192:
+                    parser.error("invalid secret length")
+                values[args.id] = value
+            else:
+                values.pop(args.id, None)
+            write(path, json.dumps(values))
+    return True
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main()))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.exit("Webhook control operation failed.")
