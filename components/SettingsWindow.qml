@@ -181,13 +181,28 @@ FloatingWindow {
 
   function insertSampleField(pathStr) {
     if (!hookDraft) return
+    focusScope.forceActiveFocus()
     var d2 = JSON.parse(JSON.stringify(hookDraft))
-    var tok = "{{" + pathStr + "}}"
     var k = hookMapTarget || "summary"
-    var cur = String(d2.mapping[k] || "")
-    d2.mapping[k] = cur ? (cur + " " + tok) : tok
+    if (k === "filterPath") {
+      d2.filterPath = pathStr
+    } else {
+      var tok = "{{" + pathStr + "}}"
+      var cur = String(d2.mapping[k] || "")
+      d2.mapping[k] = cur ? (cur + " " + tok) : tok
+    }
     hookDraft = d2
   }
+
+  readonly property var hookFieldLabels: ({
+    summary: "Summary template",
+    body: "Body template",
+    app: "App name",
+    url: "Click URL",
+    groupKey: "Group key",
+    icon: "Icon name",
+    filterPath: "Filter path"
+  })
 
   Timer {
     id: noticeTimer
@@ -639,13 +654,15 @@ FloatingWindow {
     property color textColor: win.ink
     property bool interactive: true
     property int echoMode: TextInput.Normal
+    property bool highlighted: false
     signal committed(string value)
     signal edited(string value)
+    signal focused()
     height: Style.space(28)
     radius: Style.space(5)
     color: win.stageBg
     border.width: 1
-    border.color: biInput.activeFocus ? win.activeNavBorder : win.edge
+    border.color: (biInput.activeFocus || bi.highlighted) ? win.activeNavBorder : win.edge
     opacity: interactive ? 1 : 0.45
 
     TextInput {
@@ -661,6 +678,7 @@ FloatingWindow {
       color: bi.textColor
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
+      onActiveFocusChanged: if (activeFocus) bi.focused()
       onTextEdited: bi.edited(text)
       onEditingFinished: bi.committed(text)
       Binding {
@@ -2363,14 +2381,30 @@ FloatingWindow {
                   }
                 }
 
-                // Field Mapper target selector + 2-column inputs
+                // Active target hint (updates automatically when you click any field below)
                 Row {
-                  width: parent.width; spacing: Style.space(8)
-                  Text { anchors.verticalCenter: parent.verticalCenter; text: "Insert chips into:"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                  SegControl {
-                    options: ["summary", "body", "url", "groupKey", "app"]
-                    current: win.hookMapTarget
-                    onPicked: function(v) { win.hookMapTarget = v }
+                  visible: !!(win.hookSample && win.hookSample.fields && win.hookSample.fields.length > 0)
+                  width: parent.width; spacing: Style.space(6)
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "Click any field below, then click a captured chip to insert into:"
+                    color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
+                  }
+                  Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: Style.space(20)
+                    width: activeTargetTxt.implicitWidth + Style.space(12)
+                    radius: Style.space(4)
+                    color: win.activeNavBg
+                    border.width: 1; border.color: win.activeNavBorder
+                    Text {
+                      id: activeTargetTxt
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: String(win.hookFieldLabels[win.hookMapTarget] || "Summary template")
+                      color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold
+                    }
                   }
                 }
 
@@ -2383,60 +2417,72 @@ FloatingWindow {
 
                   Column {
                     width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Summary template"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Text { text: "Summary template"; color: win.hookMapTarget === "summary" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     BoundInput {
                       width: parent.width; placeholder: "{{body.title}}"
+                      highlighted: win.hookMapTarget === "summary"
                       boundText: win.hookDraft ? String(win.hookDraft.mapping.summary || "") : ""
+                      onFocused: win.hookMapTarget = "summary"
                       onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.summary = v }
                       onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.summary = v }
                     }
                   }
                   Column {
                     width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Body template"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Text { text: "Body template"; color: win.hookMapTarget === "body" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     BoundInput {
                       width: parent.width; placeholder: "{{body.message}}"
+                      highlighted: win.hookMapTarget === "body"
                       boundText: win.hookDraft ? String(win.hookDraft.mapping.body || "") : ""
+                      onFocused: win.hookMapTarget = "body"
                       onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.body = v }
                       onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.body = v }
                     }
                   }
                   Column {
                     width: parent.colW; spacing: Style.space(3)
-                    Text { text: "App name (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Text { text: "App name (optional)"; color: win.hookMapTarget === "app" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     BoundInput {
                       width: parent.width; placeholder: "Defaults to webhook name"
+                      highlighted: win.hookMapTarget === "app"
                       boundText: win.hookDraft ? String(win.hookDraft.mapping.app || "") : ""
+                      onFocused: win.hookMapTarget = "app"
                       onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.app = v }
                       onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.app = v }
                     }
                   }
                   Column {
                     width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Click URL template (http/https)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Text { text: "Click URL template (http/https)"; color: win.hookMapTarget === "url" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     BoundInput {
                       width: parent.width; placeholder: "{{body.html_url}}"
+                      highlighted: win.hookMapTarget === "url"
                       boundText: win.hookDraft ? String(win.hookDraft.mapping.url || "") : ""
+                      onFocused: win.hookMapTarget = "url"
                       onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.url = v }
                       onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.url = v }
                     }
                   }
                   Column {
                     width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Group key template (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Text { text: "Group key template (optional)"; color: win.hookMapTarget === "groupKey" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     BoundInput {
                       width: parent.width; placeholder: "{{body.repository.name}}"
+                      highlighted: win.hookMapTarget === "groupKey"
                       boundText: win.hookDraft ? String(win.hookDraft.mapping.groupKey || "") : ""
+                      onFocused: win.hookMapTarget = "groupKey"
                       onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.groupKey = v }
                       onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.groupKey = v }
                     }
                   }
                   Column {
                     width: parent.colW; spacing: Style.space(3)
-                    Text { text: "Icon name (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Text { text: "Icon name (optional)"; color: win.hookMapTarget === "icon" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     BoundInput {
                       width: parent.width; placeholder: "dialog-information"
+                      highlighted: win.hookMapTarget === "icon"
                       boundText: win.hookDraft ? String(win.hookDraft.mapping.icon || "") : ""
+                      onFocused: win.hookMapTarget = "icon"
                       onEdited: function(v) { if (win.hookDraft) win.hookDraft.mapping.icon = v }
                       onCommitted: function(v) { if (win.hookDraft) win.hookDraft.mapping.icon = v }
                     }
@@ -2476,10 +2522,12 @@ FloatingWindow {
                   width: parent.width; spacing: Style.space(8)
                   Column {
                     width: parent.width * 0.40; spacing: Style.space(3)
-                    Text { text: "Filter path (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                    Text { text: "Filter path (optional)"; color: win.hookMapTarget === "filterPath" ? win.accent : win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                     BoundInput {
                       width: parent.width; placeholder: "e.g. body.action"
+                      highlighted: win.hookMapTarget === "filterPath"
                       boundText: win.hookDraft ? String(win.hookDraft.filterPath || "") : ""
+                      onFocused: win.hookMapTarget = "filterPath"
                       onEdited: function(v) { if (win.hookDraft) win.hookDraft.filterPath = v }
                       onCommitted: function(v) { if (win.hookDraft) win.hookDraft.filterPath = v }
                     }
