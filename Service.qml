@@ -79,6 +79,7 @@ Item {
     var s = String(tab || "general").trim().toLowerCase()
     if (s === "focus" || s === "workspaces" || s === "profiles") return "focus"
     if (s === "apps" || s === "rules") return "apps"
+    if (s === "webhooks" || s === "webhook" || s === "hooks") return "webhooks"
     if (s === "appearance" || s === "design" || s === "layout") return "appearance"
     if (s === "shortcuts" || s === "keys") return "shortcuts"
     return "general"
