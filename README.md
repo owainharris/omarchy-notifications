@@ -35,6 +35,7 @@ Click the bar icon to open grouped, stacked notifications. Click any stack to dr
 
 - **Clean cards.** Each card shows the app, source ("GitHub · Webhook"), time, title, and body, with a small unread dot instead of a loudly colored card. Primary actions (Approve / Decline, Open, Send to AI) stay on one row while Copy, Snooze, Mute, Hide, and Close sit behind "...".
 - **Solid or floating.** Run the drawer as a solid side panel or turn off the drawer background to float cards directly over your wallpaper.
+- **Right, left or full screen.** Choose the drawer layout in **Settings › Appearance › Drawer**. Full screen fills the monitor you clicked with equal card columns that scroll; set it from the terminal with `omarchy-shell kudos.notifications.settings drawerLayout full` (`right`, `left` or `full`).
 - **Interactive CLI and Cursor approvals.** `bin/omarchy-notify send | ask | reply` speaks standard D-Bus notifications, so shell scripts can pause for Approve, Decline, or a typed reply. `bin/cursor-approve-hook` routes Cursor's shell and MCP approvals to WatchOut when Cursor is not focused.
 - **Send to AI.** Hands any notification to Omarchy's default agent (`omarchy-agent-prompt`) with an optional skill. If that command is not installed, WatchOut copies the prompt instead.
 

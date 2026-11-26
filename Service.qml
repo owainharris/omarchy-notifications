@@ -1050,8 +1050,8 @@ Item {
     policy = Policy.normalizePolicy(next)
     savePolicy()
   }
-  // Reset keeps the bar icon: it is a brand choice, not part of the drawer theme.
-  function resetDesign() { put("design", Policy.normalizeDesign({ barIcon: design.barIcon })) }
+  // Reset keeps the bar icon and drawer layout: they are placement choices, not part of the drawer theme.
+  function resetDesign() { put("design", Policy.normalizeDesign({ barIcon: design.barIcon, drawerLayout: design.drawerLayout })) }
   readonly property var design: policy.design
   readonly property color surface: design.mode === "Custom" ? design.panel : design.mode === "Light" ? "#fafafa" : design.mode === "Dark" ? "#21242a" : Commons.Color.popups.background
   readonly property color ink: design.mode === "Custom" ? design.primary : Policy.luminance(surface) > 0.179 ? "#000000" : "#ffffff"
@@ -1063,6 +1063,8 @@ Item {
   // Drawer chrome. Off = floating mode: no drawer box, cards sit on the wallpaper.
   readonly property bool showDrawerBackground: design.showDrawerBackground !== false
   readonly property string openAnimation: String(design.openAnimation || "Fan")
+  // Right | Left | Full screen (Settings › Appearance › Drawer layout).
+  readonly property string drawerLayout: Policy.normalizeDrawerLayout(design.drawerLayout)
   // Drawer motion follows the Open animation setting, not Style.duration: this
   // desktop can run Hyprland with animations off (Style.duration -> 0) while the
   // user still wants the drawer to fan. "None" makes every drawer motion instant.
@@ -1707,6 +1709,12 @@ Item {
     function barIcon(name: string): string {
       service.put("design", { barIcon: Policy.normalizeBarIcon(name) })
       return service.design.barIcon
+    }
+    // Drawer layout, the same setting as Settings › Appearance › Drawer layout:
+    // omarchy-shell kudos.notifications.settings drawerLayout left   (right | left | full)
+    function drawerLayout(name: string): string {
+      service.put("design", { drawerLayout: Policy.normalizeDrawerLayout(name) })
+      return service.design.drawerLayout
     }
     function webhookState(): string {
       return JSON.stringify({ status: service.webhookStatus, baseUrl: service.policy.webhooks.baseUrl,

@@ -517,3 +517,30 @@ test("timeline lanes keep overlapping profiles on separate rows", () => {
   assert.equal(bad.lanes, 1)
   assert.equal(lanesOf(null).lanes, 1)
 })
+
+test("normalizeDrawerLayout keeps Right as the default and accepts loose spellings", () => {
+  assert.equal(Policy.normalizeDrawerLayout(undefined), "Right")
+  assert.equal(Policy.normalizeDrawerLayout("nonsense"), "Right")
+  assert.equal(Policy.normalizeDrawerLayout("LEFT"), "Left")
+  assert.equal(Policy.normalizeDrawerLayout("full"), "Full screen")
+  assert.equal(Policy.normalizeDrawerLayout("Full screen"), "Full screen")
+  assert.equal(Policy.normalizeDrawerLayout("full-screen"), "Full screen")
+  assert.equal(Policy.normalizeDesign({}).drawerLayout, "Right")
+  assert.equal(Policy.normalizeDesign({ drawerLayout: "Left" }).drawerLayout, "Left")
+  assert.equal(Policy.normalizePolicy({ design: { drawerLayout: "Full screen" } }).design.drawerLayout, "Full screen")
+})
+
+test("drawerColumns fits equal columns of at least the minimum width", () => {
+  const plain = o => ({ count: o.count, width: o.width })
+  // 1880 wide, 420 minimum, 12 gap: four columns, each wider than the minimum.
+  assert.deepEqual(plain(Policy.drawerColumns(1880, 420, 12)), { count: 4, width: 461 })
+  // The row never overflows: count * width + gaps <= available width.
+  for (const w of [700, 1000, 1240, 1600, 2520, 3800]) {
+    const c = Policy.drawerColumns(w, 420, 12)
+    assert.ok(c.width >= 420 || c.count === 1, `width ${w}`)
+    assert.ok(c.count * c.width + (c.count - 1) * 12 <= w, `overflow at ${w}`)
+  }
+  // Narrower than one column still yields one full-width column.
+  assert.deepEqual(plain(Policy.drawerColumns(300, 420, 12)), { count: 1, width: 300 })
+  assert.deepEqual(plain(Policy.drawerColumns(0, 420, 12)), { count: 1, width: 0 })
+})

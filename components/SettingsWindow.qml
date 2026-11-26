@@ -4980,6 +4980,17 @@ FloatingWindow {
             Section {
               title: "Drawer"
               FlatRow {
+                title: "Drawer layout"
+                subtitle: win.d.drawerLayout === "Full screen"
+                  ? "Fills the screen you open it on, cards in columns"
+                  : "Which edge of the screen the drawer opens on"
+                SegControl {
+                  options: ["Right", "Left", "Full screen"]
+                  current: String(win.d.drawerLayout || "Right")
+                  onPicked: function(v) { win.designField("drawerLayout", v) }
+                }
+              }
+              FlatRow {
                 title: "Drawer background"
                 subtitle: "Off floats the cards straight over your wallpaper"
                 RectSwitch { checked: win.d.showDrawerBackground !== false; onToggled: function(v) { win.designField("showDrawerBackground", v) } }

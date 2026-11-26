@@ -22,6 +22,15 @@ Panel {
   // Floating mode: no drawer box; header becomes a pill bar and cards sit on the wallpaper.
   readonly property bool floatingMode: !!svc && svc.showDrawerBackground === false
   readonly property string openAnim: svc ? svc.openAnimation : "Fan"
+  // Drawer layout (Settings › Appearance › Drawer layout): Right, Left or Full screen.
+  // Every layout opens on the monitor whose bar icon was clicked.
+  readonly property string drawerLayout: svc ? svc.drawerLayout : "Right"
+  readonly property bool leftDrawer: drawerLayout === "Left"
+  readonly property bool fullScreen: drawerLayout === "Full screen"
+  // Slide comes in from the drawer's own edge; Scale grows from its outer corner,
+  // or from the middle when the drawer fills the screen.
+  readonly property real slideDir: leftDrawer ? -1 : 1
+  function scaleOriginX(w) { return leftDrawer ? 0 : fullScreen ? w / 2 : w }
 
   moduleName: "kudos.notifications"
   ipcTarget: "kudos.notifications"
@@ -399,6 +408,16 @@ Panel {
     width: 1
     visible: false
   }
+  // ...or to the left edge. The panel clamps the card inside the screen margin,
+  // so an anchor far past either edge lands the drawer flush against it.
+  Item {
+    id: leftAnchor
+    anchors.top: bellBtn.top
+    anchors.bottom: bellBtn.bottom
+    x: -1000000
+    width: 1
+    visible: false
+  }
 
   // ------------------------------------------------------------- header building blocks
   component RoundBtn: Rectangle {
@@ -563,34 +582,65 @@ Panel {
   // ------------------------------------------------------------- Notification Center Panel
   KeyboardPanel {
     id: panel
-    anchorItem: rightAnchor
+    // Full screen hangs from the icon itself so the card grows out of it; its
+    // width already spans the screen, so it sits flush at the margin either way.
+    anchorItem: root.fullScreen ? bellBtn : root.leftDrawer ? leftAnchor : rightAnchor
     bar: root.bar
     owner: root
     open: root.opened
     yielding: root.settingsOpen && root.picking
     padding: root.svc ? Style.space(root.svc.design.panelPadding) : Style.spacing.popupPadding
     focusTarget: panelCol
-    contentWidth: panel.fittedContentWidth(Style.space(root.panelWidth))
+    contentWidth: root.fullScreen && panel.availableCardWidth > 0
+      ? Math.floor(panel.availableCardWidth)
+      : panel.fittedContentWidth(Style.space(root.panelWidth))
     // Floating mode drops the drawer's outer border with its box.
     // Settings always keep the solid box and border; background options are drawer-only.
     borderSpec: root.floatingMode && !root.settingsOpen
       ? Border.none()
       : Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
 
+    readonly property bool verticalBar: barPos === "left" || barPos === "right"
+    readonly property bool oppositeEdge: verticalBar && !root.fullScreen
+      && root.leftDrawer !== (barPos === "left")
+    readonly property real drawerX: oppositeEdge
+      ? (root.leftDrawer ? margin : screenW - contentWidth - margin)
+      : cardOrigin.x
+
+    // The bar uses this position when another popup takes over the drawer.
+    function publishCard() {
+      if (!open || !bar || !screen || typeof bar.notePopoutCard !== "function") return
+      bar.notePopoutCard({screen: screen.name, x: drawerX, y: cardTarget.y,
+                         width: cardTarget.width, height: cardTarget.height})
+    }
+    onDrawerXChanged: publishCard()
     readonly property real usableCardHeight: {
-      if (barH >= screenH && root.bar && Number(root.bar.barSize) > 0)
+      if (!verticalBar && barH >= screenH && root.bar && Number(root.bar.barSize) > 0)
         return Math.max(120, screenH - (Number(root.bar.barSize) + gap + margin))
       return availableCardHeight
     }
 
-    readonly property real maxCardHeight: root.listHeight > 0
+    // Full screen always takes the whole usable height; Panel max height only
+    // caps the edge drawers.
+    readonly property real maxCardHeight: root.listHeight > 0 && !root.fullScreen
       ? Math.min(Style.space(root.listHeight), panel.usableCardHeight)
       : panel.usableCardHeight
 
-    contentHeight: Math.round(Math.min(
-      Math.max(panel.verticalContentInset, panelCol.implicitHeight + panel.verticalContentInset),
-      panel.maxCardHeight
-    ))
+    contentHeight: root.fullScreen
+      ? Math.floor(panel.maxCardHeight)
+      : Math.round(Math.min(
+          Math.max(panel.verticalContentInset, panelCol.implicitHeight + panel.verticalContentInset),
+          panel.maxCardHeight
+        ))
+
+    // Card columns: one at the edge drawers; full screen fits as many equal
+    // columns as the screen allows, each at least as wide as a card in the edge
+    // drawer (panel width less its padding), filled left to right, row by row.
+    readonly property real cardGap: Style.space(root.svc ? Math.max(12, root.svc.design.groupGap) : 12)
+    readonly property real minColumnWidth: Style.space(Math.max(340, root.panelWidth)) - panel.padding * 2
+    readonly property var columns: root.fullScreen
+      ? Policy.drawerColumns(panelCol.width, panel.minColumnWidth, panel.cardGap)
+      : ({ count: 1, width: panelCol.width })
 
     // Drawer background: theme surface or custom color at the chosen opacity,
     // transparent in floating mode. Settings always draw the opaque theme surface. The shell's own card fill is cleared so the
@@ -609,6 +659,14 @@ Panel {
         property: "color"
         value: "transparent"
       }
+      // KeyboardPanel ignores anchor X beside a vertical bar. Move the
+      // card itself to the chosen edge so its hit area moves with it.
+      Binding {
+        target: panelBg.shellCard
+        when: !!panelBg.shellCard && panel.oppositeEdge
+        property: "x"
+        value: panel.morphed(panel.morphFrom.x, panel.drawerX)
+      }
     }
 
     Column {
@@ -617,16 +675,16 @@ Panel {
       spacing: Style.space(10)
       focus: true
 
-      // Slide (from right edge) / Scale (spring pop from top-right) open motion
+      // Slide (from the drawer's edge) / Scale (spring pop from its top corner) open motion
       opacity: root.contentReveal
       transform: [
         Scale {
-          origin.x: panelCol.width
+          origin.x: root.scaleOriginX(panelCol.width)
           origin.y: 0
           xScale: root.openAnim === "Scale" ? 0.84 + 0.16 * root.contentReveal : 1
           yScale: root.openAnim === "Scale" ? 0.84 + 0.16 * root.contentReveal : 1
         },
-        Translate { x: root.openAnim === "Slide" ? Style.space(110) * (1 - root.contentReveal) : 0 }
+        Translate { x: root.openAnim === "Slide" ? root.slideDir * Style.space(110) * (1 - root.contentReveal) : 0 }
       ]
 
       Keys.onPressed: function(event) {
@@ -1059,17 +1117,20 @@ Panel {
             panel.maxCardHeight - panel.verticalContentInset - focusView.y - focusFlick.y - Style.space(8)
           )
           readonly property real contentH: Math.max(focusCol.implicitHeight, focusCol.childrenRect.height)
-          height: Math.min(contentH, maxH)
+          height: root.fullScreen ? maxH : Math.min(contentH, maxH)
           implicitHeight: height
           contentWidth: width
           contentHeight: contentH
           clip: true
           boundsBehavior: Flickable.StopAtBounds
 
-          Column {
+          Flow {
             id: focusCol
             width: focusFlick.width
             spacing: Style.space(root.svc ? Math.max(8, root.svc.design.gap) : 8)
+            readonly property var columns: root.fullScreen
+              ? Policy.drawerColumns(width, panel.minColumnWidth, spacing)
+              : ({ count: 1, width: width })
 
             Repeater {
               id: focusRepeater
@@ -1078,7 +1139,7 @@ Panel {
                 id: focusCard
                 required property var modelData
                 required property int index
-                width: focusCol.width
+                width: focusCol.columns.width
                 entry: modelData
                 service: root.svc
                 strings: strings
@@ -1092,7 +1153,7 @@ Panel {
                 opacity: Math.min(1, reveal * 1.35)
                 transform: [
                   Scale {
-                    origin.x: root.openAnim === "Scale" ? focusCard.width : focusCard.width / 2
+                    origin.x: root.openAnim === "Scale" ? root.scaleOriginX(focusCard.width) : focusCard.width / 2
                     origin.y: 0
                     xScale: root.openAnim === "Scale" ? (0.82 + 0.18 * focusCard.reveal)
                           : (root.openAnim === "Fan" ? (0.90 + 0.10 * focusCard.reveal) : 1)
@@ -1107,7 +1168,7 @@ Panel {
                       : 0
                   },
                   Translate {
-                    x: root.openAnim === "Slide" ? Style.space(110) * (1 - focusCard.reveal) : 0
+                    x: root.openAnim === "Slide" ? root.slideDir * Style.space(110) * (1 - focusCard.reveal) : 0
                     y: root.openAnim === "Fan"
                       ? -(Style.space(26) + Math.min(focusCard.index, 5) * Style.space(54)) * (1 - focusCard.reveal)
                       : 0
@@ -1153,6 +1214,7 @@ Panel {
       // --------------------------------------------------- Grouped Notification List
       Flickable {
         id: groupFlick
+        objectName: "watchoutCardGrid"
         visible: !root.settingsOpen && root.groups.length > 0 && !root.focusedGroup
         width: parent.width
         readonly property real maxH: Math.max(
@@ -1160,18 +1222,19 @@ Panel {
           panel.maxCardHeight - panel.verticalContentInset - groupFlick.y - Style.space(8)
         )
         readonly property real contentH: Math.max(groupCol.implicitHeight, groupCol.height, groupCol.childrenRect.height)
-        height: Math.min(contentH, maxH)
+        // Full screen keeps the whole height so the grid scrolls inside the screen.
+        height: root.fullScreen ? maxH : Math.min(contentH, maxH)
         implicitHeight: height
         contentWidth: width
         contentHeight: contentH
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
-        Column {
+        Flow {
           id: groupCol
           width: groupFlick.width
           // Generous separation so a deck's peeking layers never blend into the next card.
-          spacing: Style.space(root.svc ? Math.max(12, root.svc.design.groupGap) : 12)
+          spacing: panel.cardGap
 
           Repeater {
             id: groupRepeater
@@ -1179,7 +1242,7 @@ Panel {
             delegate: StackedGroup {
               required property var modelData
               required property int index
-              width: groupCol.width
+              width: panel.columns.width
               group: modelData
               service: root.svc
               strings: strings
