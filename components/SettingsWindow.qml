@@ -637,6 +637,8 @@ FloatingWindow {
     // The runner can't report whether a secret exists, so a header that is new
     // (or whose secret was removed) needs one before the rule can be saved.
     if (needsSecret && (!actDraft.savedHeader || actRemoveSecret) && !actSecretInput) { actFormError = strings.t("actions.error.secret"); return }
+    // Same check upsertActionRule applies, before any secret is touched.
+    if (!Policy.normalizeActionRule(rule)) { actFormError = strings.t("actions.error.invalid"); return }
     var publish = function() {
       var err = service.upsertActionRule(rule)
       if (err) { actFormError = err; return }
@@ -656,6 +658,7 @@ FloatingWindow {
   }
 
   function deleteActionDraft() {
+    if (actSaving) return
     if (actArmed !== "delete") { actArmed = "delete"; actArmTimer.restart(); return }
     var id = actDraft ? actDraft.id : ""
     var wasNew = actDraft ? actDraft.isNew : true
@@ -4327,6 +4330,7 @@ FloatingWindow {
                   width: parent.width; height: Style.space(28)
                   ActionBtn {
                     visible: !actEdCol.d.isNew
+                    interactive: !win.actSaving
                     anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                     label: win.actArmed === "delete" ? strings.t("actions.deleteConfirm") : strings.t("actions.delete")
                     dangerTone: true
