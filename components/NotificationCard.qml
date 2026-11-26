@@ -613,9 +613,10 @@ Item {
           elide: Text.ElideRight
         }
 
-        // Coalesced counter pill (e.g. "Updated 8 times")
+        // Coalesced counter pill (e.g. "Updated 8 times"). A single update is
+        // just the latest version of the card, so the pill starts at two.
         Text {
-          visible: !entry.isMedia && Number(entry.updateCount || 0) > 0
+          visible: !entry.isMedia && Number(entry.updateCount || 0) > 1
           textFormat: Text.PlainText
           text: root.strings
             ? root.strings.tn("updatedCount", Number(entry.updateCount)).arg(Commons.I18n.formatNumber(Number(entry.updateCount)))

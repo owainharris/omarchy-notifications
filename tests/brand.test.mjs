@@ -17,26 +17,78 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8')
 const qmlFiles = ['Panel.qml', 'Service.qml', ...fs.readdirSync(path.join(root, 'components'))
   .filter(f => f.endsWith('.qml')).map(f => 'components/' + f)]
 
-test('icon assets are generated from Brand.iconSvg for every state', () => {
+test('icon assets are generated from Brand.iconSvg for every family and state', () => {
+  const colors = {ink: 'currentColor', accent: '#b45309'}
+  assert.deepEqual([...Brand.FAMILIES], ['bell', 'eye', 'radar'])
+  for (const family of Brand.FAMILIES) {
+    for (const state of Brand.STATES) {
+      const name = `watchout-${family}-${state}`
+      const file = read(`assets/icons/${name}.svg`)
+      assert.equal(file, Brand.iconSvg(state, colors, family) + '\n', name + ' is stale: run node tools/gen-icons.mjs')
+      assert.match(file, /viewBox="0 0 24 24"/, name)
+      assert.match(file, /stroke-width="2"/, name)
+      if (state === 'normal' || state === 'muted') assert.match(file, /currentColor/, name)
+    }
+  }
+  // The unprefixed assets stay the default bell, so existing references keep working.
   for (const state of Brand.STATES) {
-    const file = read(`assets/icons/watchout-${state}.svg`)
-    assert.equal(file, Brand.iconSvg(state, {ink: 'currentColor', accent: '#b45309'}) + '\n', state)
-    assert.match(file, /viewBox="0 0 24 24"/)
-    assert.match(file, /stroke-width="2"/)
+    assert.equal(read(`assets/icons/watchout-${state}.svg`), read(`assets/icons/watchout-bell-${state}.svg`), state)
+    assert.equal(Brand.iconSvg(state, colors), Brand.iconSvg(state, colors, 'bell'), state)
   }
 })
 
-test('icon states keep one silhouette and add a dot, ring or slash', () => {
-  const svg = state => Brand.iconSvg(state, {ink: '#e5e7eb', accent: '#7aa2f7'})
-  for (const state of Brand.STATES) assert.ok(svg(state).includes(Brand.GEOMETRY.bell), state)
-  assert.doesNotMatch(svg('normal'), /circle|mask/)
-  assert.match(svg('unread'), /<circle cx="19.5" cy="4.5" r="2.75" fill="#7aa2f7"\/>/)
-  assert.match(svg('ask'), /stroke="#7aa2f7" stroke-width="1.5"/)
-  assert.ok(svg('muted').includes(Brand.GEOMETRY.slash))
+test('every family keeps one silhouette and adds the same dot, ring or slash', () => {
+  const marks = {
+    bell: Brand.GEOMETRY.bell,
+    eye: Brand.GEOMETRY.eye,
+    radar: Brand.GEOMETRY.sweep
+  }
+  for (const family of Brand.FAMILIES) {
+    const svg = state => Brand.iconSvg(state, {ink: '#e5e7eb', accent: '#7aa2f7'}, family)
+    for (const state of Brand.STATES) assert.ok(svg(state).includes(marks[family]), `${family} ${state}`)
+    // Families differ only in the mark: no family draws another's.
+    for (const other of Brand.FAMILIES) if (other !== family) assert.ok(!svg('normal').includes(marks[other]), `${family} has ${other}`)
+    assert.doesNotMatch(svg('normal'), /mask|#7aa2f7/, family)
+    assert.match(svg('normal'), /stroke="#e5e7eb"/, family)
+    assert.match(svg('unread'), /<circle cx="19.5" cy="4.5" r="2.75" fill="#7aa2f7"\/>/, family)
+    assert.doesNotMatch(svg('unread'), /#e5e7eb/, `${family} unread is all accent`)
+    assert.match(svg('ask'), /<circle cx="19.5" cy="4.5" r="4.25" fill="none" stroke="#7aa2f7" stroke-width="1.5"\/>/, family)
+    assert.match(svg('muted'), new RegExp('<path d="' + Brand.GEOMETRY.slash + '" stroke="#e5e7eb" stroke-width="2"'), family)
+    assert.match(svg('muted'), /mask="url\(#m\)"/, family)
+    // Whole-pixel 2px strokes: circles sit on integer radii so their edges land on pixels.
+    for (const [, r] of svg('normal').matchAll(/<circle cx="12" cy="12" r="([\d.]+)" fill="none"/g)) assert.ok(Number.isInteger(Number(r)), `${family} r=${r}`)
+  }
   assert.equal(Brand.iconSvg('bogus', {}), Brand.iconSvg('normal', {}))
-  // Colours are sanitised: no markup can reach the data URL.
-  assert.doesNotMatch(Brand.iconSvg('unread', {ink: '"/><script>', accent: 'red;x'}), /script|red;x/)
+  assert.equal(Brand.iconSvg('normal', {}, 'bogus'), Brand.iconSvg('normal', {}, 'bell'))
+  // Colours and families are sanitised: no markup can reach the data URL.
+  assert.doesNotMatch(Brand.iconSvg('unread', {ink: '"/><script>', accent: 'red;x'}, 'eye'), /script|red;x/)
+  assert.doesNotMatch(Brand.iconSvg('unread', {}, '"><script>'), /script/)
   assert.match(Brand.iconDataUrl('normal', {ink: '#ffffff'}), /^data:image\/svg\+xml;utf8,%3Csvg/)
+  assert.notEqual(Brand.iconDataUrl('normal', {ink: '#ffffff'}, 'radar'), Brand.iconDataUrl('normal', {ink: '#ffffff'}, 'eye'))
+})
+
+test('icon family names are normalised with bell as the default', () => {
+  assert.equal(Brand.iconFamily('Eye'), 'eye')
+  assert.equal(Brand.iconFamily(' radar '), 'radar')
+  assert.equal(Brand.iconFamily(''), 'bell')
+  assert.equal(Brand.iconFamily(undefined), 'bell')
+  assert.equal(Brand.iconFamily('rocket'), 'bell')
+  for (const family of Brand.FAMILIES) assert.ok(Brand.FAMILY_LABELS[family], family)
+  // Policy keeps the same list, since it cannot import Brand.js in QML.
+  assert.equal(Policy.normalizeDesign({}).barIcon, 'bell')
+  for (const family of Brand.FAMILIES) assert.equal(Policy.normalizeDesign({barIcon: family.toUpperCase()}).barIcon, family)
+  assert.equal(Policy.normalizeDesign({barIcon: '<b>'}).barIcon, 'bell')
+  assert.equal(Policy.normalizePolicy({design: {barIcon: 'radar'}}).design.barIcon, 'radar')
+})
+
+test('the bar widget and settings draw the chosen family', () => {
+  const panel = read('Panel.qml')
+  assert.match(panel, /Brand\.iconFamily\(root\.svc && root\.svc\.design \? root\.svc\.design\.barIcon/)
+  assert.match(panel, /Brand\.iconDataUrl\(root\.barIconState, root\.barIconColors, root\.barIconFamily\)/)
+  const settings = read('components/SettingsWindow.qml')
+  assert.match(settings, /designField\("barIcon"/)
+  // Reset appearance keeps the icon the user picked.
+  assert.match(read('Service.qml'), /normalizeDesign\(\{ barIcon: design\.barIcon \}\)/)
 })
 
 test('icon state priority: muted, then prompts, then unread', () => {
