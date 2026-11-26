@@ -100,6 +100,36 @@ Item {
   // Copy, Snooze, Mute, Hide and Close live behind "…".
   property bool overflowOpen: false
 
+  // Actions: the latest run of a rule on this card (running first), pending
+  // AI approvals for it, and the rules that match it, which the "…" menu offers.
+  readonly property var actionRuns: service && service.actionRunsByKey && entry.key ? (service.actionRunsByKey[entry.key] || []) : []
+  readonly property var latestRun: {
+    var runs = actionRuns
+    for (var i = runs.length - 1; i >= 0; i--) if (runs[i].status === "running") return runs[i]
+    return runs.length ? runs[runs.length - 1] : null
+  }
+  readonly property var approvals: {
+    var list = service && service.actionApprovals ? service.actionApprovals : []
+    return list.filter(function(a) { return a.key === entry.key })
+  }
+  // Evaluated only while the menu is open, so closed cards never start regex checks.
+  readonly property var matchingRules: overflowOpen && service && typeof service.matchingActionsFor === "function" && entry.key
+    ? service.matchingActionsFor(entry.key) : []
+  property string actionNotice: ""
+  function runRule(rule) {
+    if (!service || !entry.key) return
+    var err = service.runAction(entry.key, rule.id)
+    var ai = rule.action && rule.action.type === "default-ai"
+    actionNotice = err ? err : (ai ? t("action.awaitingApproval", "%1 is waiting for your approval") : t("action.runStarted", "%1 started")).arg(String(rule.name))
+    actionNoticeTimer.restart()
+    if (!err) overflowOpen = false
+  }
+  Timer {
+    id: actionNoticeTimer
+    interval: 2600
+    onTriggered: root.actionNotice = ""
+  }
+
   // Card motion (hover fades) follows the drawer's Open animation setting.
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
 
@@ -667,6 +697,120 @@ Item {
         }
       }
 
+      // One quiet status line for this card's latest action run.
+      Rectangle {
+        id: runPill
+        readonly property var run: root.latestRun
+        readonly property string status: run ? String(run.status) : ""
+        readonly property color tone: status === "failed" ? root.themeDangerInk : status === "completed" ? root.textMuted : root.themeAccentInk
+        visible: !!run || root.actionNotice.length > 0
+        width: Math.min(parent.width, runPillRow.implicitWidth + Style.space(16))
+        height: Style.space(22)
+        radius: height / 2
+        color: Util.alpha(runPill.tone, status === "completed" || !run ? 0.06 : 0.10)
+        border.width: 1
+        border.color: Util.alpha(runPill.tone, status === "completed" || !run ? 0.16 : 0.32)
+        Accessible.role: Accessible.StaticText
+        Accessible.name: runPillText.text
+        Row {
+          id: runPillRow
+          x: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(5)
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: !runPill.run ? "\u{f140c}"
+              : runPill.status === "running" ? "\u{f0996}" // md-progress-clock
+              : runPill.status === "failed" ? "\u{f05d6}" // md-alert-circle-outline
+              : "\u{f012c}" // md-check
+            color: runPill.tone
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+          Text {
+            id: runPillText
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, runPill.parent.width - Style.space(40))
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: root.actionNotice.length > 0 ? root.actionNotice
+              : !runPill.run ? ""
+              : String(runPill.run.ruleName || "") + " · " + (runPill.status === "running" ? root.t("actionRun.running", "Running")
+                : String(runPill.run.message || "") || (runPill.status === "failed" ? root.t("actionRun.failed", "Failed") : root.t("actionRun.completed", "Done")))
+            color: runPill.status === "failed" && !root.actionNotice ? root.themeDangerInk : root.textMuted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.weight: Font.Medium
+          }
+        }
+      }
+
+      // Pending AI approvals for this card: what will be sent, then Approve / Deny.
+      Repeater {
+        model: root.approvals
+        delegate: Rectangle {
+          id: approvalBox
+          required property var modelData
+          width: parent.width
+          height: approvalCol.implicitHeight + Style.space(16)
+          radius: Style.space(10)
+          color: Util.alpha(root.themeAccentInk, 0.08)
+          border.width: 1
+          border.color: Util.alpha(root.themeAccentInk, 0.45)
+          readonly property string instruction: {
+            var lines = String(modelData.prompt || "").split("\n")
+            for (var i = 0; i < lines.length; i++) if (lines[i].indexOf("User instruction: ") === 0) return lines[i].slice(18)
+            return ""
+          }
+          Column {
+            id: approvalCol
+            x: Style.space(10)
+            y: Style.space(8)
+            width: parent.width - Style.space(20)
+            spacing: Style.space(6)
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              text: "\u{f0674}  " + root.t("approval.title", "Send to AI · %1").arg(String(approvalBox.modelData.rule ? approvalBox.modelData.rule.name : ""))
+              color: root.themeAccentInk
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.DemiBold
+            }
+            Text {
+              visible: text.length > 0
+              width: parent.width
+              textFormat: Text.PlainText
+              wrapMode: Text.Wrap
+              maximumLineCount: 3
+              elide: Text.ElideRight
+              text: approvalBox.instruction
+              color: root.textMuted
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+            Row {
+              spacing: Style.space(6)
+              Pill {
+                filled: true
+                glyph: "\u{f012c}"
+                label: root.t("approval.approve", "Approve")
+                onHit: {
+                  var err = root.service ? root.service.approveAction(approvalBox.modelData.approvalId) : ""
+                  if (err) { root.actionNotice = err; actionNoticeTimer.restart() }
+                }
+              }
+              Pill {
+                label: root.t("approval.deny", "Deny")
+                onHit: if (root.service) root.service.denyAction(approvalBox.modelData.approvalId)
+              }
+            }
+          }
+        }
+      }
+
       // Send-to-agent composer
       Rectangle {
         visible: root.composing
@@ -1064,6 +1208,18 @@ Item {
         visible: root.overflowOpen
         width: parent.width
         spacing: Style.space(6)
+        // Rules that match this card, run on demand (history cards included).
+        Repeater {
+          model: root.matchingRules
+          delegate: Pill {
+            required property var modelData
+            glyph: "\u{f140c}" // md-lightning-bolt-outline
+            label: String(modelData.name || "")
+            tinted: true
+            Accessible.name: root.t("action.runRule", "Run %1").arg(String(modelData.name || ""))
+            onHit: root.runRule(modelData)
+          }
+        }
         Pill {
           visible: root.awaitingDecision
           glyph: root.composing ? "\u{f0156}" : "\u{f0674}"

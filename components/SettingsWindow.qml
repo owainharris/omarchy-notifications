@@ -8,9 +8,9 @@ import "../lib/Policy.js" as Policy
 import "../lib/Brand.js" as Brand
 
 // Standalone Omarchy-native Settings Window for WatchOut (plugin id kudos.notifications).
-// 5 non-overlapping panes (General, Focus & Workspaces, Apps & Rules,
-// Appearance, Shortcuts) with live previews, flat hairline rows, search,
-// undo stack, Test Alert, and keyboard-first navigation.
+// Non-overlapping panes (General, Focus & Workspaces, Apps & Rules, Webhooks,
+// Actions, Appearance, Shortcuts) with live previews, flat hairline rows,
+// search, undo stack, Test Alert, and keyboard-first navigation.
 FloatingWindow {
   id: win
   required property var service
@@ -57,6 +57,7 @@ FloatingWindow {
     { id: "focus",      group: 0, glyph: "\u{f0594}", title: "Focus & Workspaces", subtitle: "Automated quiet schedules, 6-page workspace muting, and profile hotkeys", keywords: "focus schedules timeline profiles night deep work workspace scope mute p1 p2 p3 p4 p5 p6 priority days" },
     { id: "apps",       group: 0, glyph: "\u{f003b}", title: "Apps & Rules",       subtitle: "Per-app mute, stacking vs coalescing, and Focus allowlist", keywords: "apps rules mute coalesce stack allow focus break through" },
     { id: "webhooks",   group: 0, glyph: "\u{f0628}", title: "Webhooks",           subtitle: "Turn requests from other services into notifications, privately or through Tailscale Funnel", keywords: "webhooks http listener tailscale funnel auth header hmac secret capture sample mapping template filter" },
+    { id: "actions",    group: 0, glyph: "\u{f140c}", title: strings.t("actions.pane.title"), subtitle: strings.t("actions.pane.subtitle"), keywords: "actions automation rules run auto trigger match regex script ai agent approve clipboard copy forward webhook cooldown rate limit" },
     { id: "appearance", group: 1, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Theme surface, drawer chrome, motion style, and card geometry", keywords: "theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none padding radius gap group border thickness reset" },
     { id: "shortcuts",  group: 1, glyph: "\u{f030c}", title: "Shortcuts",          subtitle: "Global Hyprland keybindings and active profile hotkeys", keywords: "shortcuts hotkeys keybindings hyprland mute all workspace profile" }
   ]
@@ -79,6 +80,77 @@ FloatingWindow {
   property int captureCountdown: 0
   property bool pickingColor: false
   property string testAlertNotice: ""
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
+
+  // ---- Actions editor state
+  property var actDraft: null
+  property string actArmed: ""
+  property string actFormError: ""
+  property string actSecretInput: ""
+  property bool actRemoveSecret: false   // "Remove" is staged until Save
+  property bool actSaving: false
+  property string actNewScript: ""
+  property string actTestState: ""      // "" | "pending" | "pass" | "fail"
+  property int actTestSeq: 0
+  property string actSampleKey: ""      // a recent entry key, or "" for custom text
+  property string actSampleSummary: ""
+  property string actSampleBody: ""
+  property var actSkills: []
+  property double actNow: Date.now()
+  readonly property var actionRules: service && service.policy && service.policy.actions && service.policy.actions.rules ? service.policy.actions.rules : []
+  readonly property var actionApprovals: service && service.actionApprovals ? service.actionApprovals : []
+  readonly property var actionScripts: service && service.actionScripts ? service.actionScripts : []
+  readonly property var actPlaceholders: ["summary", "body", "app", "urgency", "source"]
+  readonly property var actRecentSamples: {
+    var out = []
+    var list = service && service.entries ? service.entries : []
+    for (var i = 0; i < list.length && out.length < 5; i++) {
+      if (list[i].origin !== "action" && list[i].key) out.push(list[i])
+    }
+    return out
+  }
+  readonly property var actSkillMatches: {
+    if (!actDraft) return []
+    var q = String(actDraft.skill || "").trim().toLowerCase()
+    var out = []
+    for (var i = 0; i < actSkills.length && out.length < 8; i++) {
+      var s = String(actSkills[i])
+      if (s.toLowerCase() === q) return []
+      if (!q || s.toLowerCase().indexOf(q) >= 0) out.push(s)
+    }
+    return out
+  }
+  readonly property string actScriptsDir: {
+    var base = String(Quickshell.env("XDG_DATA_HOME") || "")
+    return (base ? base : String(Quickshell.env("HOME") || "~") + "/.local/share") + "/watchout/actions"
+  }
+
+  Process {
+    id: actSkillProbe
+    command: [decodeURIComponent(Qt.resolvedUrl("../bin/send-to-agent").toString().replace(/^file:\/\//, "")), "--skills"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var list = JSON.parse(text)
+          win.actSkills = list && list.length !== undefined ? list.filter(function(s) { return /^[\w.-]+$/.test(String(s)) }) : []
+        } catch (_) { win.actSkills = [] }
+      }
+    }
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: win.activePane === "actions" && win.actionApprovals.length > 0
+    onTriggered: win.actNow = Date.now()
+  }
+
+  Timer {
+    id: actArmTimer
+    interval: 3500
+    onTriggered: win.actArmed = ""
+  }
 
   readonly property var hookSampleBodyFields: {
     if (!hookSample || !hookSample.fields || hookSample.fields.length === undefined) return []
@@ -137,8 +209,13 @@ FloatingWindow {
     return String(hookDraft.token || "")
   }
 
-  Component.onCompleted: {
-    if (activePane === "webhooks" && service) service.refreshWebhookStatus()
+  Component.onCompleted: paneEntered(activePane)
+
+  // Refresh what a pane shows from outside the policy when it opens.
+  function paneEntered(id) {
+    if (!service) return
+    if (id === "webhooks") service.refreshWebhookStatus()
+    if (id === "actions") service.listActionScripts()
   }
 
   Timer {
@@ -337,7 +414,7 @@ FloatingWindow {
     if (id === activePane) return
     activePane = id
     if (service && service.settingsPane !== id) service.settingsPane = id
-    if (id === "webhooks" && service) service.refreshWebhookStatus()
+    paneEntered(id)
     var nextHist = paneHistory.slice(0, historyIdx + 1)
     nextHist.push(id)
     paneHistory = nextHist
@@ -350,7 +427,7 @@ FloatingWindow {
     historyIdx = historyIdx - 1
     activePane = paneHistory[historyIdx]
     if (service && service.settingsPane !== activePane) service.settingsPane = activePane
-    if (activePane === "webhooks" && service) service.refreshWebhookStatus()
+    paneEntered(activePane)
     contentFlick.contentY = 0
   }
 
@@ -359,7 +436,7 @@ FloatingWindow {
     historyIdx = historyIdx + 1
     activePane = paneHistory[historyIdx]
     if (service && service.settingsPane !== activePane) service.settingsPane = activePane
-    if (activePane === "webhooks" && service) service.refreshWebhookStatus()
+    paneEntered(activePane)
     contentFlick.contentY = 0
   }
 
@@ -380,6 +457,294 @@ FloatingWindow {
     var q = String(searchQuery || "").trim().toLowerCase()
     if (!q) return false
     return (meta.title + " " + meta.subtitle + " " + meta.keywords).toLowerCase().indexOf(q) >= 0
+  }
+
+  // ------------------------------------------------------------------ actions
+  // The editor works on a flat draft so switching action type or source keeps
+  // what was typed for the others; actionRuleFromDraft builds the policy shape.
+  readonly property string actDefaultMapping: JSON.stringify({ summary: "{{summary}}", body: "{{body}}", app: "{{app}}", urgency: "{{urgency}}" }, null, 2)
+
+  function actionDraftFrom(r, isNew) {
+    var m = r.match || {}, t = m.text || {}, a = r.action || {}
+    var noText = !t.value && t.mode !== "regex"
+    return {
+      isNew: isNew,
+      id: String(r.id),
+      name: String(r.name || ""),
+      enabled: r.enabled !== false,
+      autoRun: r.autoRun === true,
+      cooldownSec: Math.round(Number(r.cooldownMs === undefined ? 10000 : r.cooldownMs) / 1000),
+      maxPerMinute: Number(r.maxPerMinute === undefined ? 6 : r.maxPerMinute),
+      source: String(m.source || "any"),
+      appKey: String(m.appKey || ""),
+      webhookId: String(m.webhookId || ""),
+      urgency: String(m.urgency || "any"),
+      textField: String(t.field || "text"),
+      textMode: noText ? "none" : String(t.mode || "contains"),
+      textValue: String(t.value || ""),
+      filters: (m.filters || []).map(function(f) { return { path: String(f.path), op: String(f.op), value: String(f.value || "") } }),
+      type: String(a.type || "default-ai"),
+      aiTemplate: a.type === "default-ai" ? String(a.template || "") : strings.t("actions.default.aiTemplate"),
+      skill: a.type === "default-ai" ? String(a.skill || "") : "",
+      clipTemplate: a.type === "clipboard" ? String(a.template || "") : "{{summary}} · {{body}}",
+      scriptRoot: a.type === "script" ? String(a.root || "user") : "user",
+      scriptName: a.type === "script" ? String(a.name || "") : "",
+      url: a.type === "webhook-forward" ? String(a.url || "") : "",
+      mappingText: a.type === "webhook-forward" ? JSON.stringify(a.mapping || {}, null, 2) : actDefaultMapping,
+      header: a.type === "webhook-forward" ? String(a.header || "") : "",
+      savedHeader: a.type === "webhook-forward" ? String(a.header || "") : ""
+    }
+  }
+
+  function openActionDraft(d) {
+    releaseHookFocus()
+    actDraft = d
+    actArmed = ""
+    actFormError = ""
+    actSecretInput = ""
+    actRemoveSecret = false
+    actNewScript = ""
+    resetActTest()
+    actSampleKey = actRecentSamples.length > 0 ? String(actRecentSamples[0].key) : ""
+    if (service) service.listActionScripts()
+    if (actSkills.length === 0 && !actSkillProbe.running) actSkillProbe.running = true
+    Qt.callLater(function() {
+      if (actionEditorCard && actionEditorCard.visible) {
+        contentFlick.contentY = Math.max(0, Math.min(actionEditorCard.y + mainCol.y + actionsPaneCol.y - Style.space(12), contentFlick.contentHeight - contentFlick.height))
+      }
+    })
+  }
+
+  function newActionRule() {
+    openActionDraft(actionDraftFrom({ id: "action-" + Date.now(), name: "", match: {}, action: { type: "default-ai", template: strings.t("actions.default.aiTemplate") } }, true))
+  }
+
+  function editActionRule(r) { openActionDraft(actionDraftFrom(r, false)) }
+
+  function closeActionEditor() {
+    releaseHookFocus()
+    actDraft = null
+    actArmed = ""
+    actFormError = ""
+    actSecretInput = ""
+    actRemoveSecret = false
+    resetActTest()
+  }
+
+  function setAct(key, v) {
+    if (!actDraft || actDraft[key] === v) return
+    var d2 = JSON.parse(JSON.stringify(actDraft))
+    d2[key] = v
+    actDraft = d2
+    actFormError = ""
+    resetActTest()
+  }
+
+  // Drops any pending test result: it belongs to the draft or sample before the change.
+  function resetActTest() {
+    actTestSeq++
+    actTestState = ""
+  }
+
+  function setActFilter(i, key, v) {
+    if (!actDraft || !actDraft.filters[i] || actDraft.filters[i][key] === v) return
+    var list = JSON.parse(JSON.stringify(actDraft.filters))
+    list[i][key] = v
+    setAct("filters", list)
+  }
+
+  function addActFilter() {
+    if (!actDraft || actDraft.filters.length >= 6) return
+    setAct("filters", actDraft.filters.concat([{ path: "", op: "eq", value: "" }]))
+  }
+
+  function removeActFilter(i) {
+    if (!actDraft) return
+    var list = actDraft.filters.slice()
+    list.splice(i, 1)
+    setAct("filters", list)
+  }
+
+  function insertIntoTemplate(key, tok) {
+    if (!actDraft) return
+    var cur = String(actDraft[key] || "")
+    setAct(key, cur ? (cur + (/\s$/.test(cur) ? "" : " ") + tok) : tok)
+  }
+
+  // Returns { rule } or { error } with a message the user can act on.
+  function actionRuleFromDraft(d) {
+    var name = String(d.name || "").trim()
+    if (!name) return { error: strings.t("actions.error.name") }
+    if (d.source === "app" && !d.appKey) return { error: strings.t("actions.error.app") }
+    var text = { field: "text", mode: "contains", value: "" }
+    if (d.textMode !== "none") {
+      if (!String(d.textValue).length) return { error: strings.t("actions.error.text") }
+      if (d.textMode === "regex") {
+        try { new RegExp(d.textValue, "i") } catch (_) { return { error: strings.t("actions.error.regex") } }
+      }
+      text = { field: d.textField, mode: d.textMode, value: String(d.textValue) }
+    }
+    var filters = []
+    if (d.source === "webhook") {
+      for (var i = 0; i < d.filters.length; i++) {
+        var f = d.filters[i]
+        if (!String(f.path || "").trim()) return { error: strings.t("actions.error.filterPath") }
+        filters.push({ path: String(f.path).trim(), op: f.op, value: f.op === "exists" ? "" : String(f.value || "") })
+      }
+    }
+    var action
+    if (d.type === "default-ai") {
+      if (!String(d.aiTemplate).trim()) return { error: strings.t("actions.error.template") }
+      if (d.skill && !/^[\w.-]+$/.test(d.skill)) return { error: strings.t("actions.error.skill") }
+      if (d.skill && actSkills.length > 0 && actSkills.indexOf(d.skill) < 0) return { error: strings.t("actions.error.skillMissing").arg(d.skill) }
+      action = { type: "default-ai", template: String(d.aiTemplate), skill: String(d.skill || "") }
+    } else if (d.type === "clipboard") {
+      if (!String(d.clipTemplate).trim()) return { error: strings.t("actions.error.template") }
+      action = { type: "clipboard", template: String(d.clipTemplate) }
+    } else if (d.type === "script") {
+      if (!d.scriptName) return { error: strings.t("actions.error.script") }
+      action = { type: "script", root: d.scriptRoot, name: d.scriptName }
+    } else {
+      var url = String(d.url || "").trim()
+      var header = String(d.header || "").trim()
+      if (!/^https?:\/\/[^\s\\{}]+$/i.test(url)) return { error: strings.t("actions.error.url") }
+      if (header && !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$))/i.test(url)) return { error: strings.t("actions.error.https") }
+      if (header && !/^[A-Za-z0-9-]+$/.test(header)) return { error: strings.t("actions.error.header") }
+      // The runner can't report whether a secret exists, so one is required whenever the header is new.
+      var mapping
+      try { mapping = JSON.parse(String(d.mappingText || "{}")) } catch (_) { mapping = null }
+      if (!mapping || typeof mapping !== "object" || mapping.length !== undefined) return { error: strings.t("actions.error.mapping") }
+      action = { type: "webhook-forward", url: url, mapping: mapping, header: header }
+    }
+    return { rule: {
+      id: d.id, name: name, enabled: d.enabled, autoRun: d.autoRun,
+      cooldownMs: Math.max(0, Math.round(Number(d.cooldownSec) || 0)) * 1000,
+      maxPerMinute: Math.max(1, Math.round(Number(d.maxPerMinute) || 1)),
+      match: { source: d.source, appKey: d.source === "app" ? d.appKey : "", webhookId: d.source === "webhook" ? d.webhookId : "",
+        urgency: d.urgency, text: text, filters: filters },
+      action: action
+    } }
+  }
+
+  function saveActionDraft() {
+    releaseHookFocus()
+    if (!service || !actDraft) return
+    if (actSaving) return
+    var built = actionRuleFromDraft(actDraft)
+    if (built.error) { actFormError = built.error; return }
+    var rule = built.rule
+    var needsSecret = rule.action.type === "webhook-forward" && rule.action.header.length > 0
+    // The runner can't report whether a secret exists, so a header that is new
+    // (or whose secret was removed) needs one before the rule can be saved.
+    if (needsSecret && (!actDraft.savedHeader || actRemoveSecret) && !actSecretInput) { actFormError = strings.t("actions.error.secret"); return }
+    // A new secret for an existing rule goes under a fresh rule ID (see Service.replaceActionRule).
+    var oldId = actDraft.id
+    var replacing = needsSecret && actSecretInput.length > 0 && !actDraft.isNew
+    if (replacing) rule.id = "action-" + Date.now()
+    // Same check upsertActionRule applies, before any secret is touched.
+    if (!Policy.normalizeActionRule(rule)) { actFormError = strings.t("actions.error.invalid"); return }
+    var publish = function() {
+      var err = replacing ? service.replaceActionRule(oldId, rule) : service.upsertActionRule(rule)
+      if (err) { actFormError = err; return }
+      if (win.actRemoveSecret && !needsSecret) service.deleteActionSecret(rule.id)
+      testAlertNotice = strings.t("actions.notice.saved")
+      noticeTimer.restart()
+      if (win.actDraft && win.actDraft.id === oldId) closeActionEditor()
+    }
+    if (!needsSecret || !actSecretInput) { publish(); return }
+    // Publish only after the secret is on disk, so the rule never runs without it.
+    actSaving = true
+    service.actionCommand(["set-secret", rule.id], { secret: actSecretInput }, function(r) {
+      win.actSaving = false
+      if (r.status !== "completed") { win.actFormError = String(r.message || strings.t("actions.error.secretWrite")); return }
+      publish()
+    })
+  }
+
+  function deleteActionDraft() {
+    if (actSaving) return
+    if (actArmed !== "delete") { actArmed = "delete"; actArmTimer.restart(); return }
+    var id = actDraft ? actDraft.id : ""
+    var wasNew = actDraft ? actDraft.isNew : true
+    closeActionEditor()
+    if (!service || !id || wasNew) return
+    // The secret stays on disk so Undo brings back a rule that still works.
+    service.deleteActionRule(id)
+    testAlertNotice = strings.t("actions.notice.deleted")
+    noticeTimer.restart()
+  }
+
+  function actSample() {
+    if (!actDraft) return null
+    for (var i = 0; i < actRecentSamples.length; i++) {
+      if (String(actRecentSamples[i].key) === actSampleKey) return actRecentSamples[i]
+    }
+    // Custom text inherits the rule's own source, app and urgency, so it tests the text match.
+    var urg = { low: 0, normal: 1, critical: 2 }
+    var appName = actDraft.appKey
+    var apps = service && service.knownApps ? service.knownApps : []
+    for (var j = 0; j < apps.length; j++) if (apps[j].appKey === actDraft.appKey) appName = apps[j].appName
+    return {
+      key: "settings-test", origin: "", actionEvidence: [],
+      app: actDraft.source === "app" ? appName : "Test",
+      appKey: actDraft.source === "app" ? actDraft.appKey : "test",
+      source: actDraft.source === "webhook" ? "webhook" : "desktop",
+      webhookId: actDraft.source === "webhook" ? actDraft.webhookId : "",
+      urgency: urg[actDraft.urgency] !== undefined ? urg[actDraft.urgency] : 1,
+      summary: actSampleSummary, body: actSampleBody
+    }
+  }
+
+  function testActionDraft() {
+    if (!service || !actDraft) return
+    var built = actionRuleFromDraft(actDraft)
+    if (built.error) { actFormError = built.error; return }
+    var sample = actSample()
+    if (!sample) return
+    var rule = JSON.parse(JSON.stringify(built.rule))
+    rule.enabled = true
+    var seq = ++actTestSeq
+    actTestState = "pending"
+    service.testActionRule(rule, sample, function(matched) {
+      if (seq === win.actTestSeq) win.actTestState = matched ? "pass" : "fail"
+    })
+  }
+
+  function actTypeLabel(type) {
+    return type === "script" ? strings.t("actions.type.script")
+      : type === "webhook-forward" ? strings.t("actions.type.forward")
+      : type === "clipboard" ? strings.t("actions.type.clipboard")
+      : strings.t("actions.type.ai")
+  }
+
+  function actTypeGlyph(type) {
+    return type === "script" ? "\u{f0bc3}" : type === "webhook-forward" ? "\u{f062f}" : type === "clipboard" ? "\u{f0a38}" : "\u{f0674}"
+  }
+
+  // One line: trigger · when → do.
+  function describeActionRule(r) {
+    var m = r.match || {}
+    var when = strings.t("actions.when.any")
+    if (m.source === "desktop") when = strings.t("actions.source.desktop")
+    else if (m.source === "webhook") {
+      when = strings.t("actions.source.webhook")
+      for (var i = 0; i < webhookItems.length; i++) if (webhookItems[i].id === m.webhookId) when = String(webhookItems[i].name)
+    } else if (m.source === "app") {
+      when = m.appKey
+      var apps = service && service.knownApps ? service.knownApps : []
+      for (var j = 0; j < apps.length; j++) if (apps[j].appKey === m.appKey) when = String(apps[j].appName)
+    }
+    var urgencyLabels = { low: strings.t("actions.urgency.low"), normal: strings.t("actions.urgency.normal"), critical: strings.t("actions.urgency.critical") }
+    if (urgencyLabels[m.urgency]) when += " · " + urgencyLabels[m.urgency]
+    var t = m.text || {}
+    if (t.value) when += " · " + (t.mode === "regex" ? "/" + t.value + "/" : "“" + t.value + "”")
+    if (m.filters && m.filters.length) when += " · " + strings.tn("actions.filterCount", m.filters.length).arg(Commons.I18n.formatNumber(m.filters.length))
+    return (r.autoRun ? strings.t("actions.trigger.auto") : strings.t("actions.trigger.manual")) + "  ·  " + when + "  →  " + actTypeLabel(r.action ? r.action.type : "")
+  }
+
+  function hasUserScript(name) {
+    for (var i = 0; i < actionScripts.length; i++) if (actionScripts[i].root === "user" && actionScripts[i].name === name) return true
+    return false
   }
 
   // ------------------------------------------------------------------ tokens
@@ -559,6 +924,8 @@ FloatingWindow {
   component SegControl: Rectangle {
     id: seg
     property var options: []
+    // Optional display labels, parallel to options (options stay the values).
+    property var labels: []
     property string current: ""
     property bool interactive: true
     signal picked(string value)
@@ -579,6 +946,7 @@ FloatingWindow {
         model: seg.options
         delegate: Rectangle {
           required property var modelData
+          required property int index
           readonly property bool isSel: String(modelData) === String(seg.current)
           height: parent.height
           width: Math.max(Style.space(54), optTxt.implicitWidth + Style.space(18))
@@ -590,7 +958,7 @@ FloatingWindow {
             id: optTxt
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: String(modelData)
+            text: seg.labels.length > index ? String(seg.labels[index]) : String(modelData)
             color: isSel ? win.accent : win.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall
@@ -939,6 +1307,161 @@ FloatingWindow {
     }
   }
 
+  // Selectable chip used by the Actions pickers (apps, webhooks, scripts, samples).
+  component PickChip: Rectangle {
+    id: pc
+    property string label: ""
+    property string hint: ""
+    property bool selected: false
+    property real maxLabelWidth: Style.space(180)
+    signal picked()
+    height: Style.space(26)
+    width: pcRow.implicitWidth + Style.space(18)
+    radius: Style.space(4)
+    color: selected ? win.activeNavBg : pcArea.containsMouse ? Util.alpha(win.ink, 0.06) : win.stageBg
+    border.width: 1
+    border.color: selected ? win.activeNavBorder : pcArea.containsMouse ? win.activeNavBorder : win.edge
+    Accessible.role: Accessible.RadioButton
+    Accessible.name: label
+    Accessible.checked: selected
+    Row {
+      id: pcRow
+      anchors.centerIn: parent
+      spacing: Style.space(6)
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, pc.maxLabelWidth)
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        text: pc.label
+        color: pc.selected ? win.accent : win.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.weight: pc.selected ? Font.DemiBold : Font.Medium
+      }
+      Text {
+        visible: pc.hint.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, Style.space(120))
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        text: pc.hint
+        color: win.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+    }
+    MouseArea {
+      id: pcArea
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: pc.picked()
+    }
+  }
+
+  // Template input with clickable {{placeholder}} chips that insert at the cursor.
+  component TemplateField: Column {
+    id: tf
+    property string label: ""
+    property string placeholder: ""
+    property string boundText: ""
+    property var tokens: win.actPlaceholders
+    signal edited(string value)
+    spacing: Style.space(6)
+    FieldLabel { width: parent.width; text: tf.label }
+    BoundInput {
+      id: tfInput
+      width: parent.width
+      placeholder: tf.placeholder
+      boundText: tf.boundText
+      onEdited: function(v) { tf.edited(v) }
+      onCommitted: function(v) { tf.edited(v) }
+    }
+    Flow {
+      width: parent.width
+      spacing: Style.space(6)
+      Repeater {
+        model: tf.tokens
+        delegate: PickChip {
+          required property var modelData
+          label: "{{" + modelData + "}}"
+          onPicked: tfInput.insertToken("{{" + modelData + "}}")
+        }
+      }
+    }
+  }
+
+  // Multi-line plain-text editor (JSON payload mapping).
+  component CodeArea: Rectangle {
+    id: ca
+    property string boundText: ""
+    signal edited(string value)
+    function insertToken(tok) {
+      var pos = caEdit.activeFocus ? caEdit.cursorPosition : caEdit.length
+      caEdit.insert(pos, tok)
+      caEdit.cursorPosition = pos + tok.length
+      caEdit.forceActiveFocus()
+      ca.edited(caEdit.text)
+    }
+    height: Math.max(Style.space(84), caEdit.contentHeight + Style.space(16))
+    radius: Style.space(5)
+    color: win.stageBg
+    border.width: 1
+    border.color: caEdit.activeFocus ? win.activeNavBorder : win.edge
+    TextEdit {
+      id: caEdit
+      x: Style.space(9); y: Style.space(8)
+      width: parent.width - Style.space(18)
+      height: parent.height - Style.space(16)
+      textFormat: TextEdit.PlainText
+      wrapMode: TextEdit.WrapAnywhere
+      selectByMouse: true
+      color: win.ink
+      selectionColor: Util.alpha(win.accent, 0.35)
+      font.family: "monospace"
+      font.pixelSize: Style.font.caption
+      onTextChanged: if (activeFocus) ca.edited(text)
+      Binding { target: caEdit; property: "text"; value: ca.boundText; when: !caEdit.activeFocus }
+    }
+  }
+
+  // Tinted notice block (error, warning, info) with optional trailing button.
+  component NoticeBox: Rectangle {
+    id: nb
+    property string text: ""
+    property color tone: win.danger
+    property string buttonLabel: ""
+    signal buttonClicked()
+    width: parent ? parent.width : 0
+    height: Math.max(nbText.implicitHeight, nbBtn.visible ? nbBtn.height : 0) + Style.space(20)
+    radius: Style.space(6)
+    color: Util.alpha(tone, 0.10)
+    border.width: 1
+    border.color: Util.alpha(tone, 0.40)
+    Text {
+      id: nbText
+      x: Style.space(12)
+      anchors.verticalCenter: parent.verticalCenter
+      width: parent.width - Style.space(24) - (nbBtn.visible ? nbBtn.width + Style.space(12) : 0)
+      wrapMode: Text.Wrap
+      textFormat: Text.PlainText
+      text: nb.text
+      color: nb.tone
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+    }
+    ActionBtn {
+      id: nbBtn
+      visible: nb.buttonLabel.length > 0
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      label: nb.buttonLabel
+      onClicked: nb.buttonClicked()
+    }
+  }
+
   // ------------------------------------------------------------------ window body
   FocusScope {
     id: focusScope
@@ -949,7 +1472,7 @@ FloatingWindow {
 
     Keys.onPressed: function(event) {
       var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-      if (ctrl && event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
+      if (ctrl && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
         var idx = event.key - Qt.Key_1
         if (idx >= 0 && idx < win.paneList.length) {
           win.navigateTo(win.paneList[idx].id)
@@ -983,6 +1506,7 @@ FloatingWindow {
         if (win.searchQuery.length > 0) { win.searchQuery = ""; searchField.text = ""; event.accepted = true; return }
         if (win.draft !== null) { win.draft = null; event.accepted = true; return }
         if (win.hookDraft !== null) { win.hookDraft = null; win.captureCountdown = 0; event.accepted = true; return }
+        if (win.actDraft !== null) { win.closeActionEditor(); event.accepted = true; return }
         if (win.service) win.service.closeSettings()
         event.accepted = true
       }
@@ -1103,7 +1627,7 @@ FloatingWindow {
 
               // Group divider before Appearance (group 1)
               Item {
-                visible: index === 4
+                visible: index > 0 && modelData.group !== win.paneList[index - 1].group
                 width: parent.width
                 height: Style.space(14)
                 Rectangle {
@@ -1397,7 +1921,7 @@ FloatingWindow {
               Text {
                 anchors.right: parent.right; anchors.rightMargin: Style.space(14); y: Style.space(10)
                 textFormat: Text.PlainText
-                text: "Ctrl+1..6 switches panes"
+                text: "Ctrl+1..7 switches panes"
                 color: win.dim
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
@@ -2997,6 +3521,835 @@ FloatingWindow {
             }
           }
 
+          // ========================================================== PANE 2C: ACTIONS
+          Column {
+            id: actionsPaneCol
+            visible: win.activePane === "actions"
+            width: parent.width
+
+            // Pending AI approvals first: they expire, so they never hide below the fold.
+            Column {
+              visible: win.actionApprovals.length > 0
+              width: parent.width
+              spacing: Style.space(8)
+              bottomPadding: Style.space(10)
+              Repeater {
+                model: win.actionApprovals
+                delegate: Rectangle {
+                  id: apCard
+                  required property var modelData
+                  readonly property int secondsLeft: Math.max(0, Math.ceil((Number(modelData.expiresAt || 0) - win.actNow) / 1000))
+                  width: parent.width
+                  height: apCol.implicitHeight + Style.space(28)
+                  radius: Style.space(8)
+                  color: Qt.tint(win.cardBg, Util.alpha(win.accent, 0.07))
+                  border.width: 1
+                  border.color: win.activeNavBorder
+                  Column {
+                    id: apCol
+                    x: Style.space(16); y: Style.space(14)
+                    width: parent.width - Style.space(32)
+                    spacing: Style.space(8)
+                    Item {
+                      width: parent.width
+                      height: apTitle.implicitHeight
+                      Text {
+                        id: apTitle
+                        anchors.left: parent.left
+                        anchors.right: apTime.left
+                        anchors.rightMargin: Style.space(12)
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: "\u{f0674}  " + strings.t("actions.approval.title").arg(String(apCard.modelData.rule ? apCard.modelData.rule.name : ""))
+                        color: win.accent
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.weight: Font.DemiBold
+                      }
+                      Text {
+                        id: apTime
+                        anchors.right: parent.right
+                        textFormat: Text.PlainText
+                        text: strings.t("actions.approval.expires").arg(Commons.I18n.formatNumber(apCard.secondsLeft))
+                        color: apCard.secondsLeft <= 10 ? win.warnTone : win.dim
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+                    Text {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                      text: String(apCard.modelData.notification ? (apCard.modelData.notification.app + " · " + apCard.modelData.notification.summary) : "")
+                      color: win.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                    }
+                    Rectangle {
+                      width: parent.width
+                      height: apPrompt.implicitHeight + Style.space(16)
+                      radius: Style.space(5)
+                      color: win.stageBg
+                      border.width: 1
+                      border.color: win.edge
+                      Text {
+                        id: apPrompt
+                        x: Style.space(10); y: Style.space(8)
+                        width: parent.width - Style.space(20)
+                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 8
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: String(apCard.modelData.prompt || "")
+                        color: win.ink
+                        font.family: "monospace"
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+                    Row {
+                      spacing: Style.space(8)
+                      ActionBtn {
+                        label: strings.t("actions.approval.approve")
+                        glyph: "\u{f012c}"
+                        primary: true
+                        onClicked: {
+                          var err = win.service ? win.service.approveAction(apCard.modelData.approvalId) : ""
+                          win.testAlertNotice = err ? err : strings.t("actions.notice.approved")
+                          noticeTimer.restart()
+                        }
+                      }
+                      ActionBtn {
+                        label: strings.t("actions.approval.deny")
+                        onClicked: if (win.service) win.service.denyAction(apCard.modelData.approvalId)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            NoticeBox {
+              visible: !!(win.service && String(win.service.actionError || "").length > 0)
+              text: win.service ? String(win.service.actionError || "") : ""
+              buttonLabel: strings.t("actions.dismiss")
+              onButtonClicked: if (win.service) win.service.actionError = ""
+            }
+            Item { visible: !!(win.service && String(win.service.actionError || "").length > 0); width: 1; height: Style.space(8) }
+            NoticeBox {
+              readonly property int skipped: win.service ? Number(win.service.actionSkippedCount || 0) : 0
+              visible: skipped > 0
+              tone: win.warnTone
+              text: strings.tn("actions.skipped", skipped).arg(Commons.I18n.formatNumber(skipped))
+              buttonLabel: strings.t("actions.clear")
+              onButtonClicked: if (win.service) win.service.actionSkippedCount = 0
+            }
+
+            Item {
+              width: parent.width
+              height: Style.space(56)
+              Kicker {
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                text: strings.t("actions.rules.kicker").arg(Commons.I18n.formatNumber(win.actionRules.length))
+              }
+              ActionBtn {
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Style.space(4)
+                label: strings.t("actions.rules.new")
+                glyph: "\u{f0415}"
+                primary: true
+                interactive: !(win.actDraft && win.actDraft.isNew)
+                onClicked: win.newActionRule()
+              }
+            }
+            Text {
+              visible: win.actionRules.length === 0 && !win.actDraft
+              width: parent.width
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+              text: strings.t("actions.rules.empty")
+              color: win.muted
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              topPadding: Style.space(6)
+              bottomPadding: Style.space(10)
+            }
+
+            Repeater {
+              model: win.actionRules
+              delegate: Rectangle {
+                id: ruleRow
+                required property var modelData
+                required property int index
+                readonly property bool isEditing: !!(win.actDraft && win.actDraft.id === String(modelData.id))
+                readonly property string summaryLine: win.describeActionRule(modelData)
+                visible: win.matchesSearch(String(modelData.name || "") + " " + summaryLine)
+                width: parent.width
+                height: Style.space(56)
+                radius: Style.space(6)
+                color: isEditing ? win.activeNavBg : "transparent"
+                border.width: isEditing ? 1 : 0
+                border.color: win.activeNavBorder
+                Rectangle { visible: ruleRow.index > 0 && !ruleRow.isEditing; anchors.top: parent.top; width: parent.width; height: 1; color: win.hairline }
+                Text {
+                  id: ruleGlyph
+                  anchors.left: parent.left; anchors.leftMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: win.actTypeGlyph(ruleRow.modelData.action ? ruleRow.modelData.action.type : "")
+                  color: ruleRow.modelData.enabled ? win.accent : win.dim
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                }
+                Column {
+                  anchors.left: ruleGlyph.right; anchors.leftMargin: Style.space(12)
+                  anchors.right: ruleCtrls.left; anchors.rightMargin: Style.space(12)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(2)
+                  Text {
+                    width: parent.width; textFormat: Text.PlainText; elide: Text.ElideRight
+                    text: String(ruleRow.modelData.name || "")
+                    color: ruleRow.modelData.enabled ? win.ink : win.muted
+                    font.family: Style.font.family; font.pixelSize: Style.font.body; font.weight: Font.DemiBold
+                  }
+                  Text {
+                    width: parent.width; textFormat: Text.PlainText; elide: Text.ElideRight
+                    text: ruleRow.summaryLine
+                    color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
+                  }
+                }
+                Row {
+                  id: ruleCtrls
+                  anchors.right: parent.right; anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(8)
+                  ActionBtn {
+                    label: ruleRow.isEditing ? strings.t("actions.done") : strings.t("actions.edit")
+                    primary: ruleRow.isEditing
+                    onClicked: if (ruleRow.isEditing) win.closeActionEditor(); else win.editActionRule(ruleRow.modelData)
+                  }
+                  RectSwitch {
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: ruleRow.modelData.enabled !== false
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.name: String(ruleRow.modelData.name || "")
+                    onToggled: function(v) {
+                      if (!win.service) return
+                      var r = JSON.parse(JSON.stringify(ruleRow.modelData))
+                      r.enabled = v
+                      win.service.upsertActionRule(r)
+                      if (ruleRow.isEditing) win.setAct("enabled", v)
+                    }
+                  }
+                }
+              }
+            }
+
+            Item { visible: win.actDraft !== null; width: 1; height: Style.space(8) }
+
+            // Inline rule editor: identity, When, Then, Test, then Save.
+            Rectangle {
+              id: actionEditorCard
+              visible: win.actDraft !== null
+              width: parent.width
+              height: actEdCol.implicitHeight + Style.space(32)
+              radius: Style.space(6)
+              color: win.cardBg
+              border.width: 1
+              border.color: win.activeNavBorder
+
+              Column {
+                id: actEdCol
+                readonly property bool narrow: width < Style.space(560)
+                readonly property var d: win.actDraft || win.actionDraftFrom({ id: "x", match: {}, action: {} }, true)
+                x: Style.space(16); y: Style.space(16)
+                width: parent.width - Style.space(32)
+                spacing: Style.space(14)
+
+                // ---- Identity
+                Item {
+                  width: parent.width
+                  height: Math.max(actNameCol.implicitHeight, actEnabledCol.implicitHeight)
+                  Column {
+                    id: actNameCol
+                    anchors.left: parent.left
+                    anchors.right: actEnabledCol.left
+                    anchors.rightMargin: Style.space(16)
+                    spacing: Style.space(4)
+                    FieldLabel { width: parent.width; text: strings.t("actions.field.name") }
+                    BoundInput {
+                      width: parent.width
+                      placeholder: strings.t("actions.field.namePlaceholder")
+                      boundText: actEdCol.d.name
+                      onEdited: function(v) { win.setAct("name", v) }
+                      onCommitted: function(v) { win.setAct("name", v) }
+                    }
+                  }
+                  Column {
+                    id: actEnabledCol
+                    anchors.right: parent.right
+                    spacing: Style.space(8)
+                    FieldLabel { text: strings.t("actions.field.enabled") }
+                    RectSwitch {
+                      checked: actEdCol.d.enabled
+                      Accessible.role: Accessible.CheckBox
+                      Accessible.name: strings.t("actions.field.enabled")
+                      onToggled: function(v) { win.setAct("enabled", v) }
+                    }
+                  }
+                }
+
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(14)
+                  Column {
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.trigger") }
+                    SegControl {
+                      options: ["manual", "auto"]
+                      labels: [strings.t("actions.trigger.manual"), strings.t("actions.trigger.autoLong")]
+                      current: actEdCol.d.autoRun ? "auto" : "manual"
+                      onPicked: function(v) { win.setAct("autoRun", v === "auto") }
+                    }
+                  }
+                  Column {
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.cooldown") }
+                    StepperBox {
+                      value: actEdCol.d.cooldownSec
+                      minVal: 0; maxVal: 3600; step: 5; suffix: "s"
+                      onChanged: function(v) { win.setAct("cooldownSec", v) }
+                    }
+                  }
+                  Column {
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.perMinute") }
+                    StepperBox {
+                      value: actEdCol.d.maxPerMinute
+                      minVal: 1; maxVal: 60; step: 1
+                      onChanged: function(v) { win.setAct("maxPerMinute", v) }
+                    }
+                  }
+                }
+                FieldLabel {
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: actEdCol.d.autoRun ? strings.t("actions.trigger.autoHint") : strings.t("actions.trigger.manualHint")
+                }
+
+                // ---- When
+                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                SectionTitle { width: parent.width; text: strings.t("actions.section.when") }
+                Column {
+                  width: parent.width
+                  spacing: Style.space(6)
+                  FieldLabel { text: strings.t("actions.field.source") }
+                  SegControl {
+                    options: ["any", "desktop", "app", "webhook"]
+                    labels: [strings.t("actions.source.any"), strings.t("actions.source.desktop"), strings.t("actions.source.app"), strings.t("actions.source.webhook")]
+                    current: actEdCol.d.source
+                    onPicked: function(v) { win.setAct("source", v) }
+                  }
+                  Flow {
+                    visible: actEdCol.d.source === "app"
+                    width: parent.width
+                    spacing: Style.space(6)
+                    Repeater {
+                      model: win.service ? win.service.knownApps : []
+                      delegate: PickChip {
+                        required property var modelData
+                        label: String(modelData.appName || modelData.appKey)
+                        selected: actEdCol.d.appKey === String(modelData.appKey)
+                        onPicked: win.setAct("appKey", String(modelData.appKey))
+                      }
+                    }
+                    FieldLabel {
+                      visible: !win.service || !win.service.knownApps || win.service.knownApps.length === 0
+                      height: Style.space(26); verticalAlignment: Text.AlignVCenter
+                      text: strings.t("actions.source.noApps")
+                    }
+                  }
+                  Flow {
+                    visible: actEdCol.d.source === "webhook"
+                    width: parent.width
+                    spacing: Style.space(6)
+                    PickChip {
+                      label: strings.t("actions.source.anyWebhook")
+                      selected: actEdCol.d.webhookId === ""
+                      onPicked: win.setAct("webhookId", "")
+                    }
+                    Repeater {
+                      model: win.webhookItems
+                      delegate: PickChip {
+                        required property var modelData
+                        label: String(modelData.name || "Webhook")
+                        selected: actEdCol.d.webhookId === String(modelData.id)
+                        onPicked: win.setAct("webhookId", String(modelData.id))
+                      }
+                    }
+                  }
+                }
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(14)
+                  Column {
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.urgency") }
+                    SegControl {
+                      options: ["any", "low", "normal", "critical"]
+                      labels: [strings.t("actions.urgency.any"), strings.t("actions.urgency.low"), strings.t("actions.urgency.normal"), strings.t("actions.urgency.critical")]
+                      current: actEdCol.d.urgency
+                      onPicked: function(v) { win.setAct("urgency", v) }
+                    }
+                  }
+                  Column {
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.text") }
+                    SegControl {
+                      options: ["none", "contains", "regex"]
+                      labels: [strings.t("actions.text.none"), strings.t("actions.text.contains"), strings.t("actions.text.regex")]
+                      current: actEdCol.d.textMode
+                      onPicked: function(v) { win.setAct("textMode", v) }
+                    }
+                  }
+                  Column {
+                    visible: actEdCol.d.textMode !== "none"
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.field.textIn") }
+                    SegControl {
+                      options: ["summary", "body", "text"]
+                      labels: [strings.t("actions.text.summary"), strings.t("actions.text.body"), strings.t("actions.text.either")]
+                      current: actEdCol.d.textField
+                      onPicked: function(v) { win.setAct("textField", v) }
+                    }
+                  }
+                }
+                BoundInput {
+                  visible: actEdCol.d.textMode !== "none"
+                  width: parent.width
+                  placeholder: actEdCol.d.textMode === "regex" ? "^build (failed|broken)" : strings.t("actions.text.placeholder")
+                  boundText: actEdCol.d.textValue
+                  onEdited: function(v) { win.setAct("textValue", v) }
+                  onCommitted: function(v) { win.setAct("textValue", v) }
+                }
+
+                // Payload filters: webhooks only, checked by the listener when the request arrives.
+                Column {
+                  visible: actEdCol.d.source === "webhook"
+                  width: parent.width
+                  spacing: Style.space(8)
+                  Column {
+                    width: parent.width
+                    spacing: Style.space(2)
+                    FieldLabel { width: parent.width; text: strings.t("actions.filters.title"); color: win.ink }
+                    FieldLabel { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("actions.filters.hint") }
+                  }
+                  Repeater {
+                    model: actEdCol.d.filters.length
+                    delegate: Flow {
+                      id: filterLine
+                      required property int index
+                      readonly property var f: actEdCol.d.filters[index] || ({ path: "", op: "eq", value: "" })
+                      readonly property real flexW: width - flOp.width - flRemove.width - spacing * 3
+                      width: parent.width
+                      spacing: Style.space(8)
+                      BoundInput {
+                        width: actEdCol.narrow ? filterLine.width
+                          : filterLine.f.op === "exists" ? filterLine.flexW + filterLine.spacing : Math.round(filterLine.flexW * 0.5)
+                        placeholder: "body.action"
+                        boundText: filterLine.f.path
+                        onEdited: function(v) { win.setActFilter(filterLine.index, "path", v) }
+                        onCommitted: function(v) { win.setActFilter(filterLine.index, "path", v) }
+                      }
+                      SegControl {
+                        id: flOp
+                        options: ["exists", "eq", "neq", "contains"]
+                        labels: [strings.t("actions.filters.exists"), "=", "≠", strings.t("actions.text.contains")]
+                        current: filterLine.f.op
+                        onPicked: function(v) { win.setActFilter(filterLine.index, "op", v) }
+                      }
+                      BoundInput {
+                        visible: filterLine.f.op !== "exists"
+                        width: actEdCol.narrow ? filterLine.width - flOp.width - flRemove.width - filterLine.spacing * 2 : filterLine.flexW - Math.round(filterLine.flexW * 0.5)
+                        placeholder: "opened"
+                        boundText: filterLine.f.value
+                        onEdited: function(v) { win.setActFilter(filterLine.index, "value", v) }
+                        onCommitted: function(v) { win.setActFilter(filterLine.index, "value", v) }
+                      }
+                      ActionBtn {
+                        id: flRemove
+                        glyph: "\u{f0156}"
+                        Accessible.name: strings.t("actions.filters.remove")
+                        onClicked: win.removeActFilter(filterLine.index)
+                      }
+                    }
+                  }
+                  ActionBtn {
+                    visible: actEdCol.d.filters.length < 6
+                    label: strings.t("actions.filters.add")
+                    glyph: "\u{f0415}"
+                    onClicked: win.addActFilter()
+                  }
+                }
+
+                // ---- Then
+                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                SectionTitle { width: parent.width; text: strings.t("actions.section.then") }
+                SegControl {
+                  options: ["default-ai", "script", "webhook-forward", "clipboard"]
+                  labels: [strings.t("actions.typeShort.ai"), strings.t("actions.typeShort.script"), strings.t("actions.typeShort.forward"), strings.t("actions.typeShort.clipboard")]
+                  current: actEdCol.d.type
+                  onPicked: function(v) { win.setAct("type", v) }
+                }
+
+                // Send to default AI
+                Column {
+                  visible: actEdCol.d.type === "default-ai"
+                  width: parent.width
+                  spacing: Style.space(10)
+                  TemplateField {
+                    width: parent.width
+                    label: strings.t("actions.ai.instruction")
+                    // The AI prompt quotes only these fields (ActionsEngine.aiPrompt).
+                    tokens: ["summary", "body", "app", "source"]
+                    placeholder: strings.t("actions.default.aiTemplate")
+                    boundText: actEdCol.d.aiTemplate
+                    onEdited: function(v) { win.setAct("aiTemplate", v) }
+                  }
+                  Column {
+                    width: parent.width
+                    spacing: Style.space(6)
+                    FieldLabel { text: strings.t("actions.ai.skill") }
+                    BoundInput {
+                      width: Math.min(parent.width, Style.space(280))
+                      placeholder: strings.t("actions.ai.skillPlaceholder")
+                      boundText: actEdCol.d.skill
+                      onEdited: function(v) { win.setAct("skill", v.replace(/^\$/, "")) }
+                      onCommitted: function(v) { win.setAct("skill", v.replace(/^\$/, "")) }
+                    }
+                    Flow {
+                      visible: actEdCol.d.skill.length > 0 && win.actSkillMatches.length > 0
+                      width: parent.width
+                      spacing: Style.space(6)
+                      Repeater {
+                        model: win.actSkillMatches
+                        delegate: PickChip {
+                          required property var modelData
+                          label: "$" + modelData
+                          onPicked: win.setAct("skill", String(modelData))
+                        }
+                      }
+                    }
+                  }
+                  FieldLabel { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("actions.ai.approvalHint") }
+                }
+
+                // Custom script
+                Column {
+                  visible: actEdCol.d.type === "script"
+                  width: parent.width
+                  spacing: Style.space(10)
+                  Column {
+                    width: parent.width
+                    spacing: Style.space(6)
+                    FieldLabel { text: strings.t("actions.script.pick") }
+                    Flow {
+                      width: parent.width
+                      spacing: Style.space(6)
+                      Repeater {
+                        model: win.actionScripts
+                        delegate: PickChip {
+                          required property var modelData
+                          label: String(modelData.name)
+                          hint: modelData.root === "plugin" ? strings.t("actions.script.bundled") : ""
+                          selected: actEdCol.d.scriptName === String(modelData.name) && actEdCol.d.scriptRoot === String(modelData.root)
+                          onPicked: { win.setAct("scriptRoot", String(modelData.root)); win.setAct("scriptName", String(modelData.name)) }
+                        }
+                      }
+                      FieldLabel {
+                        visible: win.actionScripts.length === 0
+                        height: Style.space(26); verticalAlignment: Text.AlignVCenter
+                        text: strings.t("actions.script.none")
+                      }
+                    }
+                  }
+                  Flow {
+                    width: parent.width
+                    spacing: Style.space(8)
+                    ActionBtn {
+                      visible: !win.hasUserScript("word-count")
+                      label: strings.t("actions.script.install").arg("word-count")
+                      glyph: "\u{f0415}"
+                      onClicked: if (win.service) win.service.installExampleActionScript("word-count")
+                    }
+                    ActionBtn {
+                      visible: !win.hasUserScript("report-summary")
+                      label: strings.t("actions.script.install").arg("report-summary")
+                      glyph: "\u{f0415}"
+                      onClicked: if (win.service) win.service.installExampleActionScript("report-summary")
+                    }
+                    Row {
+                      spacing: Style.space(6)
+                      BoundInput {
+                        id: newScriptInput
+                        width: Style.space(160)
+                        placeholder: "my-script"
+                        boundText: win.actNewScript
+                        onEdited: function(v) { win.actNewScript = v }
+                        onCommitted: function(v) { win.actNewScript = v }
+                      }
+                      ActionBtn {
+                        readonly property bool valid: /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}$/.test(win.actNewScript) && !win.hasUserScript(win.actNewScript)
+                        label: strings.t("actions.script.new")
+                        glyph: "\u{f0415}"
+                        interactive: valid
+                        onClicked: {
+                          if (!win.service) return
+                          var n = win.actNewScript
+                          win.service.createCustomActionScript(n)
+                          win.setAct("scriptRoot", "user")
+                          win.setAct("scriptName", n)
+                          win.actNewScript = ""
+                        }
+                      }
+                    }
+                  }
+                  FieldLabel { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("actions.script.contract") }
+                  Item {
+                    width: parent.width
+                    height: Math.max(scriptDirTxt.implicitHeight, openDirBtn.height)
+                    Text {
+                      id: scriptDirTxt
+                      anchors.left: parent.left
+                      anchors.right: openDirBtn.left
+                      anchors.rightMargin: Style.space(10)
+                      anchors.verticalCenter: parent.verticalCenter
+                      elide: Text.ElideMiddle
+                      textFormat: Text.PlainText
+                      text: win.actScriptsDir
+                      color: win.dim
+                      font.family: "monospace"
+                      font.pixelSize: Style.font.caption
+                    }
+                    ActionBtn {
+                      id: openDirBtn
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      visible: win.actionScripts.some(function(s) { return s.root === "user" })
+                      label: strings.t("actions.script.openFolder")
+                      glyph: "\u{f0dcf}"
+                      onClicked: Quickshell.execDetached(["xdg-open", win.actScriptsDir])
+                    }
+                  }
+                }
+
+                // Webhook forward
+                Column {
+                  visible: actEdCol.d.type === "webhook-forward"
+                  width: parent.width
+                  spacing: Style.space(10)
+                  Column {
+                    width: parent.width
+                    spacing: Style.space(4)
+                    FieldLabel { text: strings.t("actions.forward.url") }
+                    BoundInput {
+                      width: parent.width
+                      placeholder: "https://example.com/hooks/notify"
+                      textColor: win.accent
+                      boundText: actEdCol.d.url
+                      onEdited: function(v) { win.setAct("url", v) }
+                      onCommitted: function(v) { win.setAct("url", v) }
+                    }
+                  }
+                  Grid {
+                    id: fwdAuthGrid
+                    width: parent.width
+                    columns: actEdCol.narrow ? 1 : 2
+                    columnSpacing: Style.space(12)
+                    rowSpacing: Style.space(10)
+                    readonly property real colW: actEdCol.narrow ? width : Math.floor((width - columnSpacing) / 2)
+                    Column {
+                      width: fwdAuthGrid.colW
+                      spacing: Style.space(4)
+                      FieldLabel { width: parent.width; text: strings.t("actions.forward.header") }
+                      BoundInput {
+                        width: parent.width
+                        placeholder: "Authorization"
+                        boundText: actEdCol.d.header
+                        onEdited: function(v) { win.setAct("header", v) }
+                        onCommitted: function(v) { win.setAct("header", v) }
+                      }
+                    }
+                    Column {
+                      width: fwdAuthGrid.colW
+                      spacing: Style.space(4)
+                      FieldLabel { width: parent.width; text: strings.t("actions.forward.secret") }
+                      Row {
+                        width: parent.width
+                        spacing: Style.space(6)
+                        BoundInput {
+                          width: parent.width - actClearSecretBtn.width - Style.space(6)
+                          echoMode: TextInput.Password
+                          interactive: actEdCol.d.header.length > 0
+                          placeholder: win.actRemoveSecret ? strings.t("actions.forward.secretRemoved") : strings.t("actions.forward.secretPlaceholder")
+                          boundText: win.actSecretInput
+                          onEdited: function(v) { win.actSecretInput = v }
+                          onCommitted: function(v) { win.actSecretInput = v }
+                        }
+                        ActionBtn {
+                          id: actClearSecretBtn
+                          label: strings.t("actions.forward.removeSecret")
+                          interactive: !actEdCol.d.isNew && !win.actRemoveSecret
+                          onClicked: {
+                            if (!win.actDraft) return
+                            win.actRemoveSecret = true
+                            win.actSecretInput = ""
+                          }
+                        }
+                      }
+                    }
+                  }
+                  Column {
+                    width: parent.width
+                    spacing: Style.space(6)
+                    FieldLabel { text: strings.t("actions.forward.mapping") }
+                    CodeArea {
+                      id: mappingArea
+                      width: parent.width
+                      boundText: actEdCol.d.mappingText
+                      onEdited: function(v) { win.setAct("mappingText", v) }
+                    }
+                    Flow {
+                      width: parent.width
+                      spacing: Style.space(6)
+                      Repeater {
+                        model: win.actPlaceholders
+                        delegate: PickChip {
+                          required property var modelData
+                          label: "{{" + modelData + "}}"
+                          onPicked: mappingArea.insertToken("{{" + modelData + "}}")
+                        }
+                      }
+                    }
+                  }
+                }
+
+                // Copy to clipboard
+                TemplateField {
+                  visible: actEdCol.d.type === "clipboard"
+                  width: parent.width
+                  label: strings.t("actions.clipboard.template")
+                  placeholder: "{{summary}} · {{body}}"
+                  boundText: actEdCol.d.clipTemplate
+                  onEdited: function(v) { win.setAct("clipTemplate", v) }
+                }
+
+                // ---- Test
+                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                Column {
+                  width: parent.width
+                  spacing: Style.space(2)
+                  SectionTitle { width: parent.width; text: strings.t("actions.section.test") }
+                  FieldLabel { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("actions.test.hint") }
+                }
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(6)
+                  Repeater {
+                    model: win.actRecentSamples
+                    delegate: PickChip {
+                      required property var modelData
+                      label: String(modelData.app || "")
+                      hint: String(modelData.summary || "")
+                      selected: win.actSampleKey === String(modelData.key)
+                      onPicked: { win.actSampleKey = String(modelData.key); win.resetActTest() }
+                    }
+                  }
+                  PickChip {
+                    label: strings.t("actions.test.custom")
+                    selected: win.actSampleKey === ""
+                    onPicked: { win.actSampleKey = ""; win.resetActTest() }
+                  }
+                }
+                Grid {
+                  id: customSampleGrid
+                  visible: win.actSampleKey === ""
+                  width: parent.width
+                  columns: actEdCol.narrow ? 1 : 2
+                  columnSpacing: Style.space(12)
+                  rowSpacing: Style.space(10)
+                  readonly property real colW: actEdCol.narrow ? width : Math.floor((width - columnSpacing) / 2)
+                  BoundInput {
+                    width: customSampleGrid.colW
+                    placeholder: strings.t("actions.test.summary")
+                    boundText: win.actSampleSummary
+                    onEdited: function(v) { win.actSampleSummary = v; win.resetActTest() }
+                    onCommitted: function(v) { win.actSampleSummary = v }
+                  }
+                  BoundInput {
+                    width: customSampleGrid.colW
+                    placeholder: strings.t("actions.test.body")
+                    boundText: win.actSampleBody
+                    onEdited: function(v) { win.actSampleBody = v; win.resetActTest() }
+                    onCommitted: function(v) { win.actSampleBody = v }
+                  }
+                }
+                Row {
+                  width: parent.width
+                  spacing: Style.space(12)
+                  ActionBtn {
+                    id: testRuleBtn
+                    label: strings.t("actions.test.run")
+                    glyph: "\u{f0668}"
+                    accentTone: true
+                    interactive: win.actTestState !== "pending"
+                    onClicked: win.testActionDraft()
+                  }
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - testRuleBtn.width - parent.spacing
+                    visible: win.actTestState.length > 0
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: win.actTestState === "pass" ? "\u{f012c}  " + strings.t("actions.test.pass")
+                      : win.actTestState === "fail" ? "\u{f0156}  " + (actEdCol.d.source === "webhook" && actEdCol.d.filters.length > 0
+                        ? strings.t("actions.test.failFilters") : strings.t("actions.test.fail"))
+                      : strings.t("actions.test.pending")
+                    color: win.actTestState === "pass" ? win.okTone : win.actTestState === "fail" ? win.warnTone : win.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    font.weight: Font.Medium
+                  }
+                }
+
+                NoticeBox {
+                  visible: win.actFormError.length > 0
+                  text: win.actFormError
+                }
+
+                // ---- Footer: destructive action kept apart from Save
+                Rectangle { width: parent.width; height: 1; color: win.hairline }
+                Item {
+                  width: parent.width; height: Style.space(28)
+                  ActionBtn {
+                    visible: !actEdCol.d.isNew
+                    interactive: !win.actSaving
+                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                    label: win.actArmed === "delete" ? strings.t("actions.deleteConfirm") : strings.t("actions.delete")
+                    dangerTone: true
+                    onClicked: win.deleteActionDraft()
+                  }
+                  Row {
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: Style.space(8)
+                    ActionBtn { label: strings.t("actions.cancel"); onClicked: win.closeActionEditor() }
+                    ActionBtn { label: strings.t("actions.save"); primary: true; interactive: !win.actSaving; onClicked: win.saveActionDraft() }
+                  }
+                }
+              }
+            }
+          }
+
           // ========================================================== PANE 3: APPEARANCE
           Column {
             visible: win.activePane === "appearance"
@@ -3443,7 +4796,7 @@ FloatingWindow {
           Text { textFormat: Text.PlainText; text: "KEYBOARD SHORTCUTS"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Bold; font.letterSpacing: 1.0 }
           Repeater {
             model: [
-              { k: "Ctrl+1..6", v: "Switch panes" },
+              { k: "Ctrl+1..7", v: "Switch panes" },
               { k: "/",         v: "Focus search" },
               { k: "Ctrl+Z",    v: "Undo last change" },
               { k: "Esc",       v: "Blur / close window" }

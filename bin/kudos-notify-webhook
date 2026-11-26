@@ -34,12 +34,17 @@ function respond(res, status, payload = {}) {
   res.writeHead(status, {'Content-Type': 'application/json', Connection: 'close'})
   res.end(JSON.stringify(payload))
 }
-async function dispatch(item, ctx) {
+const actions = require('../lib/ActionsEngine')
+async function dispatch(item, ctx, rules, origin) {
   const mapped = Object.fromEntries(Object.entries(item.mapping).map(([key, tpl]) => [key, engine.renderTemplate(tpl, ctx)]))
   const name = engine.renderTemplate(item.name, {})
   const urgency = ['critical','low'].includes(mapped.urgency) ? mapped.urgency : 'normal'
   const args = ['send', '--app=' + (mapped.app || name), '--urgency=' + urgency, '--group=' + mapped.groupKey,
     '--category=x-watchout.webhook']
+  const evidence = rules.filter(r => r.enabled && r.match.filters.length && engine.evaluateFilters(r.match.filters,ctx))
+    .map(r => ({ruleId:r.id, fingerprint:actions.fingerprint(r.match)}))
+  args.push('--webhook-id=' + item.id, '--action-evidence=' + JSON.stringify(evidence))
+  if (origin) args.push('--origin=action')
   const url = engine.safeUrl(mapped.url)
   if (url) args.push('--open-url=' + url)
   if (/^P?[1-6]$/i.test(mapped.workspace)) args.push('--page=' + mapped.workspace.slice(-1))
@@ -54,7 +59,8 @@ async function handle(req, res) {
     if (!unauthLimit('unauth')) return respond(res, 429)
     return respond(res, 404)
   }
-  const config = normalizePolicy(read('policy.json', {}, true)).webhooks
+  const policy = normalizePolicy(read('policy.json', {}, true))
+  const config = policy.webhooks
   let item
   for (const candidate of config.items)
     if (engine.equal(match[1], candidate.token) && candidate.enabled) item = candidate
@@ -91,7 +97,7 @@ async function handle(req, res) {
     }
   }
   if (!engine.evaluateFilters(item.filters, ctx)) return respond(res, 200, {filtered: true})
-  await dispatch(item, ctx)
+  await dispatch(item, ctx, policy.actions.rules, req.headers['x-watchout-origin'] === 'action')
   const stats = Object.assign(Object.create(null), read('webhook-stats.json', {}))
   stats[item.id] = {lastReceivedAt: Date.now(), deliveryCount: (stats[item.id]?.deliveryCount || 0) + 1}
   write('webhook-stats.json', stats)

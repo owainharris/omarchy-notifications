@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import vm from 'node:vm'
+import {spawn} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import policy from '../lib/Policy.js'
+import engine from '../lib/ActionsEngine.js'
+
+const plugin = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const data = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'watchout')
+const roots = {user:path.join(data,'actions'), plugin:path.join(plugin,'actions')}
+const secrets = path.join(data,'secrets')
+const uid = process.getuid()
+function fail(message) { throw new Error(message) }
+function name(value) {
+  if (!policy.actionId(value)) fail('Invalid name.')
+  return value
+}
+function directory(dir) {
+  const parent = path.dirname(dir)
+  if (parent !== dir) directory(parent)
+  if (!fs.existsSync(dir)) return
+  const s = fs.lstatSync(dir)
+  if (!s.isDirectory() || (s.uid !== uid && s.uid !== 0) ||
+      ((s.mode & 0o022) && !(s.uid === 0 && (s.mode & 0o1000)))) fail('Unsafe directory.')
+}
+function privateDir(dir) {
+  directory(dir)
+  fs.mkdirSync(dir,{recursive:true,mode:0o700})
+  directory(dir)
+  if (fs.statSync(dir).uid !== uid || (fs.statSync(dir).mode & 0o022)) fail('Unsafe directory.')
+}
+function checkedFile(dir, id, mode) {
+  if (!(mode === 0o700 ? policy.scriptName(id) : policy.actionId(id))) fail('Invalid name.')
+  directory(dir)
+  if (fs.lstatSync(dir).mode & 0o022) fail('Unsafe directory.')
+  const fd = fs.openSync(path.join(dir,id), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+  const s = fs.fstatSync(fd)
+  if (s.isFile() && s.uid === uid && (s.mode & 0o7777) === mode) return fd
+  fs.closeSync(fd)
+  fail('Unsafe file permissions.')
+}
+function child(cmd,args,input,{fd, collect = true, env} = {}) {
+  return new Promise((resolve,reject) => {
+    const output = collect ? 'pipe' : 'ignore'
+    const proc = spawn(cmd,args,{detached:true,env,stdio:['pipe',output,output,...(fd === undefined ? [] : [fd])]})
+    function abort(message) {
+      try { process.kill(-proc.pid,'SIGKILL') } catch {}
+      reject(new Error(message))
+    }
+    const stop = () => abort('Action interrupted.')
+    process.once('SIGTERM',stop)
+    const timer = setTimeout(() => abort('Action timed out.'),10000)
+    const chunks = []
+    for (const stream of [proc.stdout,proc.stderr].filter(Boolean)) {
+      let bytes = 0
+      stream.on('data',chunk => {
+        bytes += chunk.length
+        if (bytes > 16384) abort('Action output limit exceeded.')
+        else if (stream === proc.stdout) chunks.push(chunk)
+      })
+    }
+    proc.on('error',() => {clearTimeout(timer); reject(new Error('Action helper unavailable.'))})
+    proc.on('close',code => {
+      clearTimeout(timer)
+      process.removeListener('SIGTERM',stop)
+      if (code !== 0) reject(new Error('Action helper failed.'))
+      else resolve(Buffer.concat(chunks).toString('utf8'))
+    })
+    proc.stdin.on('error',() => {})
+    proc.stdin.end(input)
+  })
+}
+function renderJson(value,n) {
+  if (typeof value === 'string') return engine.render(value,n)
+  if (Array.isArray(value)) return value.map(v => renderJson(v,n))
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k,renderJson(v,n)]))
+  return value
+}
+const handlers = {
+  async clipboard(a,n) { await child('wl-copy',[],engine.render(a.template,n),{collect:false}) },
+  async 'default-ai'(a,n) {
+    if (a.skill) {
+      const skills = JSON.parse(await child(path.join(plugin,'bin/send-to-agent'),['--skills'],''))
+      if (!skills.includes(a.skill)) fail('Skill unavailable.')
+    }
+    await child('omarchy-agent-prompt',[engine.aiPrompt(a,n)],'',{collect:false})
+  },
+  async script(a,n,envelope) {
+    const fd = checkedFile(roots[a.root],a.name,0o700)
+    let output
+    // Notifications a script sends with omarchy-notify are marked as action output, so they never re-trigger rules.
+    try { output = await child('/proc/self/fd/3',[],JSON.stringify(envelope),{fd, env:{...process.env, WATCHOUT_ORIGIN:'action'}}) }
+    finally { fs.closeSync(fd) }
+    if (!output.trim()) return
+    let r
+    try { r = JSON.parse(output) } catch { fail('Invalid script output.') }
+    if (!r || Array.isArray(r) || typeof r !== 'object' ||
+        (r.status !== undefined && !['completed','failed'].includes(r.status)) ||
+        (r.notify !== undefined && typeof r.notify !== 'boolean') ||
+        (r.message !== undefined && typeof r.message !== 'string')) fail('Invalid script output.')
+    return {status:r.status || 'completed',message:(r.message || '').slice(0,240),notify:r.notify === true}
+  },
+  async 'webhook-forward'(a,n,envelope) {
+    let url
+    try { url = new URL(a.url) } catch { fail('Invalid endpoint.') }
+    if (!['http:','https:'].includes(url.protocol) || url.username || url.password) fail('Invalid endpoint.')
+    const headers = {'Content-Type':'application/json','X-WatchOut-Origin':'action'}
+    if (a.header) {
+      if (url.protocol !== 'https:' && !['127.0.0.1','[::1]','localhost'].includes(url.hostname)) fail('Secret requires HTTPS.')
+      const fd = checkedFile(secrets,envelope.rule.id,0o600)
+      try { headers[a.header] = fs.readFileSync(fd,'utf8') } finally { fs.closeSync(fd) }
+    }
+    try {
+      const r = await fetch(url,{method:'POST',headers,redirect:'manual',signal:AbortSignal.timeout(10000),
+        body:JSON.stringify(renderJson(a.mapping,n))})
+      await r.body?.cancel()
+      return {status:r.ok ? 'completed' : 'failed',message:'HTTP ' + r.status}
+    } catch { fail('Forward failed.') }
+  }
+}
+async function command(cmd,arg,body) {
+  if (cmd === 'run') {
+    const r = policy.normalizeActionRule(body.rule)
+    if (!r || body.version !== 1 || !['automatic','manual'].includes(body.trigger?.mode)) fail('Invalid run.')
+    const n = engine.notification(body.notification,body.notification.appKey)
+    const {mode,runId,ts} = body.trigger
+    const envelope = {version:1,rule:{id:r.id,name:r.name},notification:n,trigger:{mode,runId,ts}}
+    const type = engine.descriptor(r.action.type)
+    if (!type || !handlers[type.type]) fail('Unsupported action.')
+    return await handlers[type.type](r.action,n,envelope)
+  }
+  if (cmd === 'validate-regex') {
+    try { new RegExp(body.pattern,'i') } catch { fail('Invalid regex.') }
+    if (typeof body.text !== 'string') return
+    try {
+      return {matched:vm.runInNewContext('new RegExp(pattern,"i").test(text)',{pattern:body.pattern,text:body.text},{timeout:50})}
+    } catch {return {status:'failed',message:'Regex timed out.',timedOut:true}}
+  }
+  if (cmd === 'list-scripts') {
+    const scripts = []
+    for (const [root,dir] of Object.entries(roots)) {
+      directory(dir)
+      if (!fs.existsSync(dir)) continue
+      for (const id of fs.readdirSync(dir).sort()) {
+        try {fs.closeSync(checkedFile(dir,id,0o700)); scripts.push({root,name:id})} catch {}
+      }
+    }
+    return {scripts}
+  }
+  if (cmd === 'create-script' || cmd === 'install-example') {
+    if (!policy.scriptName(arg)) fail('Invalid script name.')
+    privateDir(roots.user)
+    if (cmd === 'install-example' && !['word-count','report-summary'].includes(arg)) fail('Unknown example.')
+    const src = fs.readFileSync(path.join(plugin,'examples/actions',cmd === 'create-script' ? 'report-summary' : arg))
+    fs.writeFileSync(path.join(roots.user,arg),src,{flag:'wx',mode:0o700})
+  } else if (cmd === 'set-secret' || cmd === 'delete-secret') {
+    name(arg)
+    privateDir(secrets)
+    const dest = path.join(secrets,arg)
+    if (cmd === 'delete-secret') fs.rmSync(dest,{force:true})
+    else {
+      if (typeof body.secret !== 'string' || !body.secret || /[\r\n\0]/.test(body.secret)) fail('Invalid secret.')
+      const tmp = fs.mkdtempSync(path.join(secrets,'.write-'))
+      try {
+        fs.writeFileSync(path.join(tmp,'value'),body.secret,{mode:0o600})
+        fs.renameSync(path.join(tmp,'value'),dest)
+      } finally { fs.rmSync(tmp,{recursive:true,force:true}) }
+    }
+  } else fail('Unknown command.')
+}
+try {
+  let input = ''
+  process.stdin.setEncoding('utf8')
+  for await (const chunk of process.stdin) {
+    input += chunk
+    if (input.length > 262144) fail('Input too large.')
+  }
+  const result = await command(process.argv[2],process.argv[3],JSON.parse(input || '{}'))
+  console.log(JSON.stringify({version:1,status:'completed',...result}))
+} catch (e) {
+  const safe = !e.code && e.constructor === Error
+  console.log(JSON.stringify({version:1,status:'failed',message:safe ? e.message.slice(0,240) : 'Action helper failed.'}))
+  process.exitCode = 1
+}
