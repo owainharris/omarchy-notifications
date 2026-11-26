@@ -194,7 +194,8 @@ Item {
       }
       var cache = Object.assign({},actionRegexCache)
       if (Object.keys(cache).length >= 2048) delete cache[Object.keys(cache)[0]]
-      cache[j.key] = result.matched === true
+      // A timed-out Test must not leave a cached "no match" for live notifications.
+      if (!(j.test && result.timedOut)) cache[j.key] = result.matched === true
       actionRegexCache = cache
       activeRegexKey = ""
       regexBusy = false

@@ -108,7 +108,6 @@
   "actions.notice.approved": "Sent to your default AI",
   "actions.notice.saved": "Rule saved",
   "actions.notice.deleted": "Rule deleted",
-  "actions.notice.secretRemoved": "Saved secret removed",
   "actions.dismiss": "Dismiss",
   "actions.clear": "Clear",
   "actions.skipped": {
@@ -218,5 +217,7 @@
   "actions.typeShort.forward": "Forward",
   "actions.typeShort.clipboard": "Clipboard",
   "actions.error.filterPath": "Fill in each filter's path, or remove the empty filter.",
-  "actions.error.secret": "Enter the secret for this header. It's stored privately and never shown again."
+  "actions.error.secret": "Enter the secret for this header. It's stored privately and never shown again.",
+  "actions.error.secretWrite": "The secret couldn't be saved, so the rule wasn't either.",
+  "actions.forward.secretRemoved": "Removed when you save"
 }

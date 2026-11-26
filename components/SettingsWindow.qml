@@ -88,6 +88,8 @@ FloatingWindow {
   property string actArmed: ""
   property string actFormError: ""
   property string actSecretInput: ""
+  property bool actRemoveSecret: false   // "Remove" is staged until Save
+  property bool actSaving: false
   property string actNewScript: ""
   property string actTestState: ""      // "" | "pending" | "pass" | "fail"
   property int actTestSeq: 0
@@ -500,6 +502,7 @@ FloatingWindow {
     actArmed = ""
     actFormError = ""
     actSecretInput = ""
+    actRemoveSecret = false
     actNewScript = ""
     resetActTest()
     actSampleKey = actRecentSamples.length > 0 ? String(actRecentSamples[0].key) : ""
@@ -524,6 +527,7 @@ FloatingWindow {
     actArmed = ""
     actFormError = ""
     actSecretInput = ""
+    actRemoveSecret = false
     resetActTest()
   }
 
@@ -607,7 +611,6 @@ FloatingWindow {
       if (header && !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$))/i.test(url)) return { error: strings.t("actions.error.https") }
       if (header && !/^[A-Za-z0-9-]+$/.test(header)) return { error: strings.t("actions.error.header") }
       // The runner can't report whether a secret exists, so one is required whenever the header is new.
-      if (header && !d.savedHeader && !actSecretInput) return { error: strings.t("actions.error.secret") }
       var mapping
       try { mapping = JSON.parse(String(d.mappingText || "{}")) } catch (_) { mapping = null }
       if (!mapping || typeof mapping !== "object" || mapping.length !== undefined) return { error: strings.t("actions.error.mapping") }
@@ -626,14 +629,30 @@ FloatingWindow {
   function saveActionDraft() {
     releaseHookFocus()
     if (!service || !actDraft) return
+    if (actSaving) return
     var built = actionRuleFromDraft(actDraft)
     if (built.error) { actFormError = built.error; return }
-    var err = service.upsertActionRule(built.rule)
-    if (err) { actFormError = err; return }
-    if (actDraft.type === "webhook-forward" && actSecretInput.length > 0) service.saveActionSecret(actDraft.id, actSecretInput)
-    testAlertNotice = strings.t("actions.notice.saved")
-    noticeTimer.restart()
-    closeActionEditor()
+    var rule = built.rule
+    var needsSecret = rule.action.type === "webhook-forward" && rule.action.header.length > 0
+    // The runner can't report whether a secret exists, so a header that is new
+    // (or whose secret was removed) needs one before the rule can be saved.
+    if (needsSecret && (!actDraft.savedHeader || actRemoveSecret) && !actSecretInput) { actFormError = strings.t("actions.error.secret"); return }
+    var publish = function() {
+      var err = service.upsertActionRule(rule)
+      if (err) { actFormError = err; return }
+      if (win.actRemoveSecret && !needsSecret) service.deleteActionSecret(rule.id)
+      testAlertNotice = strings.t("actions.notice.saved")
+      noticeTimer.restart()
+      if (win.actDraft && win.actDraft.id === rule.id) closeActionEditor()
+    }
+    if (!needsSecret || !actSecretInput) { publish(); return }
+    // Publish only after the secret is on disk, so the rule never runs without it.
+    actSaving = true
+    service.actionCommand(["set-secret", rule.id], { secret: actSecretInput }, function(r) {
+      win.actSaving = false
+      if (r.status !== "completed") { win.actFormError = String(r.message || strings.t("actions.error.secretWrite")); return }
+      publish()
+    })
   }
 
   function deleteActionDraft() {
@@ -4166,7 +4185,7 @@ FloatingWindow {
                           width: parent.width - actClearSecretBtn.width - Style.space(6)
                           echoMode: TextInput.Password
                           interactive: actEdCol.d.header.length > 0
-                          placeholder: strings.t("actions.forward.secretPlaceholder")
+                          placeholder: win.actRemoveSecret ? strings.t("actions.forward.secretRemoved") : strings.t("actions.forward.secretPlaceholder")
                           boundText: win.actSecretInput
                           onEdited: function(v) { win.actSecretInput = v }
                           onCommitted: function(v) { win.actSecretInput = v }
@@ -4174,14 +4193,11 @@ FloatingWindow {
                         ActionBtn {
                           id: actClearSecretBtn
                           label: strings.t("actions.forward.removeSecret")
-                          interactive: !actEdCol.d.isNew
+                          interactive: !actEdCol.d.isNew && !win.actRemoveSecret
                           onClicked: {
-                            if (!win.service || !win.actDraft) return
-                            win.service.deleteActionSecret(win.actDraft.id)
-                            win.setAct("savedHeader", "")
+                            if (!win.actDraft) return
+                            win.actRemoveSecret = true
                             win.actSecretInput = ""
-                            win.testAlertNotice = strings.t("actions.notice.secretRemoved")
-                            noticeTimer.restart()
                           }
                         }
                       }
@@ -4319,7 +4335,7 @@ FloatingWindow {
                   Row {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: Style.space(8)
                     ActionBtn { label: strings.t("actions.cancel"); onClicked: win.closeActionEditor() }
-                    ActionBtn { label: strings.t("actions.save"); primary: true; onClicked: win.saveActionDraft() }
+                    ActionBtn { label: strings.t("actions.save"); primary: true; interactive: !win.actSaving; onClicked: win.saveActionDraft() }
                   }
                 }
               }
