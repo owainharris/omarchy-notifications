@@ -584,30 +584,16 @@ Panel {
         // instruction, snooze minutes); the drawer never handles them.
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) return
         if (event.key === Qt.Key_Escape) {
-          if (root.settingsOpen) { root.settingsOpen = false; event.accepted = true; return }
           if (root.focusDrawerOpen) { root.focusDrawerOpen = false; event.accepted = true; return }
           if (root.searching) { root.searching = false; root.searchQuery = ""; event.accepted = true; return }
           if (root.confirmClearPending) { root.confirmClearPending = false; event.accepted = true; return }
           if (root.focusedGroupKey) { root.unfocusGroup(); event.accepted = true; return }
           root.close()
           event.accepted = true
-        } else if (event.text === "/" && !root.searching && !root.settingsOpen) {
+        } else if (event.text === "/" && !root.searching) {
           root.searching = true
           Qt.callLater(function() { searchInput.forceActiveFocus() })
           event.accepted = true
-        }
-      }
-
-      Loader {
-        width: parent.width
-        active: root.settingsOpen && !!root.svc
-        visible: active
-        sourceComponent: SettingsView {
-          service: root.svc
-          panelRoot: root
-          mediaLabel: strings.t("settings.mediaThumbnails")
-          height: Math.min(Style.space(780), panel.usableCardHeight - panel.verticalContentInset)
-          onBack: { root.settingsOpen = false; panelCol.forceActiveFocus() }
         }
       }
 

@@ -198,6 +198,7 @@ Item {
   }
 
   function setCurrentPageOnly(enabled) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next.workspace.currentPageOnly = !!enabled
     policy = next
@@ -208,6 +209,7 @@ Item {
   function toggleMutedPage(page) {
     var p = Number(page)
     if (!Number.isInteger(p) || p < 1 || p > 6) return
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     var idx = next.workspace.mutedPages.indexOf(p)
     if (idx >= 0) next.workspace.mutedPages.splice(idx, 1)
@@ -219,6 +221,7 @@ Item {
   }
 
   function setShowOnSwitcher(enabled) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next.workspace.showOnSwitcher = !!enabled
     policy = next
@@ -227,6 +230,7 @@ Item {
   }
 
   function setWorkspaceBadgeStyle(styleName) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next.workspace.badgeStyle = ["Dot", "Count", "Glow", "Ring"].indexOf(styleName) >= 0 ? styleName : "Dot"
     policy = next
@@ -408,7 +412,12 @@ Item {
 
   function shortcutsSignature(pol) {
     var sc = pol && pol.shortcuts ? pol.shortcuts : {}
-    var pr = pol && Array.isArray(pol.profiles) ? pol.profiles.map(function(p) { return p.id + "=" + (p.shortcut || "") }) : []
+    var pr = []
+    if (pol && pol.profiles && pol.profiles.length !== undefined) {
+      for (var i = 0; i < pol.profiles.length; i++) {
+        pr.push(String(pol.profiles[i].id || "") + "=" + String(pol.profiles[i].shortcut || ""))
+      }
+    }
     return JSON.stringify([sc.muteAll || "", sc.muteWorkspace || "", pr])
   }
 
@@ -520,6 +529,7 @@ Item {
   }
 
   function toggleGlobalAllowApp(appKey) {
+    pushPolicyUndo()
     var ak = Policy.normalizeAppKey(appKey, appKey)
     var next = Policy.normalizePolicy(policy)
     var idx = next.globalMute.allowApps.indexOf(ak)
@@ -530,6 +540,7 @@ Item {
   }
 
   function setAppMute(appKey, appName, muteBanners, muteSound, durationPreset) {
+    pushPolicyUndo()
     var now = Date.now()
     var ak = Policy.normalizeAppKey(appKey, appName)
     var next = Policy.normalizePolicy(policy)
@@ -545,6 +556,7 @@ Item {
   }
 
   function setAppCoalesce(appKey, appName, mode) {
+    pushPolicyUndo()
     var ak = Policy.normalizeAppKey(appKey, appName)
     var next = Policy.normalizePolicy(policy)
     var cur = next.apps[ak] || { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
@@ -1158,10 +1170,10 @@ Item {
   }
 
   // Standalone Settings Window (one shared FloatingWindow across all monitors)
-  Loader {
+  LazyLoader {
     id: settingsWindowLoader
     active: service.settingsWindowOpen
-    sourceComponent: SettingsWindow {
+    component: SettingsWindow {
       service: rootService
     }
   }

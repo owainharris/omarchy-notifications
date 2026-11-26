@@ -22,7 +22,9 @@ FloatingWindow {
   minimumSize: Qt.size(820, 600)
 
   onVisibleChanged: {
-    if (!visible && service) service.closeSettings()
+    if (!visible && service) {
+      Qt.callLater(function() { if (!win.visible && win.service) win.service.closeSettings() })
+    }
   }
 
   // ------------------------------------------------------------------ state
@@ -31,22 +33,30 @@ FloatingWindow {
   readonly property var ws: service && service.policy && service.policy.workspace ? service.policy.workspace : ({ showOnSwitcher: true, badgeStyle: "Dot", mutedPages: [], currentPageOnly: false })
   readonly property var shortcuts: service && service.policy && service.policy.shortcuts ? service.policy.shortcuts : ({ muteAll: "SUPER + ALT + M", muteWorkspace: "SUPER + ALT + W" })
   readonly property var profiles: service && service.policy && service.policy.profiles ? service.policy.profiles : []
+  readonly property string appVersion: service && service.manifest && service.manifest.version ? String(service.manifest.version) : "1.4"
 
   readonly property var paneList: [
-    { id: "general",    group: 0, glyph: "\u{f0493}", title: "General",            subtitle: "Notification types, banners, display, and history retention" },
-    { id: "focus",      group: 0, glyph: "\u{f0594}", title: "Focus & Workspaces", subtitle: "Automated quiet schedules, 6-page workspace muting, and profile hotkeys" },
-    { id: "apps",       group: 0, glyph: "\u{f003b}", title: "Apps & Rules",       subtitle: "Per-app mute, stacking vs coalescing, allowlist, and agent handoff" },
-    { id: "appearance", group: 1, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Theme surface, drawer chrome, motion style, and card geometry" },
-    { id: "shortcuts",  group: 1, glyph: "\u{f030c}", title: "Shortcuts",          subtitle: "Global Hyprland keybindings and active profile hotkeys" }
+    { id: "general",    group: 0, glyph: "\u{f0493}", title: "General",            subtitle: "Notification types, banners, display, and history retention", keywords: "popups sound workspace badges style banner duration keep click copy body media thumbnails bar badge history days max items snooze" },
+    { id: "focus",      group: 0, glyph: "\u{f0594}", title: "Focus & Workspaces", subtitle: "Automated quiet schedules, 6-page workspace muting, and profile hotkeys", keywords: "focus schedules timeline profiles night deep work workspace scope mute p1 p2 p3 p4 p5 p6 priority days" },
+    { id: "apps",       group: 0, glyph: "\u{f003b}", title: "Apps & Rules",       subtitle: "Per-app mute, stacking vs coalescing, and Focus allowlist", keywords: "apps rules mute coalesce stack allow focus break through" },
+    { id: "appearance", group: 1, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Theme surface, drawer chrome, motion style, and card geometry", keywords: "theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none padding radius gap group border thickness reset" },
+    { id: "shortcuts",  group: 1, glyph: "\u{f030c}", title: "Shortcuts",          subtitle: "Global Hyprland keybindings and active profile hotkeys", keywords: "shortcuts hotkeys keybindings hyprland mute all workspace profile" }
   ]
 
-  property string activePane: service ? service.settingsPane : "general"
-  property var paneHistory: ["general"]
+  property string activePane: service && service.settingsPane ? service.settingsPane : "general"
+  property var paneHistory: [activePane]
   property int historyIdx: 0
   property string searchQuery: ""
   property bool helpOpen: false
   property var draft: null
   property bool pickingColor: false
+  property string testAlertNotice: ""
+
+  Timer {
+    id: noticeTimer
+    interval: 3500
+    onTriggered: win.testAlertNotice = ""
+  }
 
   Connections {
     target: win.service
@@ -61,6 +71,7 @@ FloatingWindow {
     var id = String(paneId || "general")
     if (id === activePane) return
     activePane = id
+    if (service && service.settingsPane !== id) service.settingsPane = id
     var nextHist = paneHistory.slice(0, historyIdx + 1)
     nextHist.push(id)
     paneHistory = nextHist
@@ -72,6 +83,7 @@ FloatingWindow {
     if (historyIdx <= 0) return
     historyIdx = historyIdx - 1
     activePane = paneHistory[historyIdx]
+    if (service && service.settingsPane !== activePane) service.settingsPane = activePane
     contentFlick.contentY = 0
   }
 
@@ -79,6 +91,7 @@ FloatingWindow {
     if (historyIdx >= paneHistory.length - 1) return
     historyIdx = historyIdx + 1
     activePane = paneHistory[historyIdx]
+    if (service && service.settingsPane !== activePane) service.settingsPane = activePane
     contentFlick.contentY = 0
   }
 
@@ -95,6 +108,12 @@ FloatingWindow {
     return String(text || "").toLowerCase().indexOf(q) >= 0
   }
 
+  function paneHasMatch(meta) {
+    var q = String(searchQuery || "").trim().toLowerCase()
+    if (!q) return false
+    return (meta.title + " " + meta.subtitle + " " + meta.keywords).toLowerCase().indexOf(q) >= 0
+  }
+
   // ------------------------------------------------------------------ tokens
   readonly property color surface: service ? service.surface : Commons.Color.popups.background
   readonly property color ink: service ? service.ink : Commons.Color.popups.text
@@ -104,6 +123,10 @@ FloatingWindow {
   readonly property color danger: service ? service.dangerInk : Commons.Color.urgent
   readonly property color onAccent: service ? service.onAccent : Commons.Color.background
   readonly property bool lightSurface: Policy.luminance(surface) > 0.179
+
+  readonly property color okTone: lightSurface ? "#2f7a3e" : "#9ece6a"
+  readonly property color warnTone: lightSurface ? "#9a6700" : "#e0af68"
+  readonly property color altTone: lightSurface ? "#6e40c9" : "#bb9af7"
 
   readonly property color sidebarBg: lightSurface ? Qt.darker(surface, 1.04) : Qt.darker(surface, 1.16)
   readonly property color topbarBg: lightSurface ? Qt.darker(surface, 1.02) : Qt.darker(surface, 1.08)
@@ -117,11 +140,7 @@ FloatingWindow {
   readonly property color knobColor: lightSurface ? surface : ink
 
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : ms }
-  function parseTimeMinutes(hhmm) {
-    var m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim())
-    if (!m) return 0
-    return Math.max(0, Math.min(1439, Number(m[1]) * 60 + Number(m[2])))
-  }
+
   function generalField(key, value) {
     var patch = {}
     patch[key] = value
@@ -138,8 +157,10 @@ FloatingWindow {
     if (key === "hex") patch.border = "Custom"
     if (service) service.put("design", patch)
   }
+
   function newDraft() {
     return {
+      isNew: true,
       id: "profile-" + Date.now(),
       name: "",
       days: [1, 2, 3, 4, 5],
@@ -156,18 +177,50 @@ FloatingWindow {
   }
   function editProfile(p) {
     draft = {
+      isNew: false,
       id: String(p.id || ("profile-" + Date.now())),
       name: String(p.name || ""),
       days: (p.days && p.days.length !== undefined) ? Array.from(p.days) : [1, 2, 3, 4, 5],
       start: String(p.start || "09:00"),
       end: String(p.end || "12:00"),
-      priority: Number(p.priority || 10),
+      priority: p.priority !== undefined ? Number(p.priority) : 10,
       enabled: !!p.enabled,
       muteBanners: p.muteBanners !== false,
       muteSound: p.muteSound !== false,
       allowApps: (p.allowApps && p.allowApps.length !== undefined) ? Array.from(p.allowApps) : [],
       mutedPages: (p.mutedPages && p.mutedPages.length !== undefined) ? Array.from(p.mutedPages) : [],
       shortcut: String(p.shortcut || "")
+    }
+    scrollToProfileEditor()
+  }
+  function scrollToProfileEditor() {
+    Qt.callLater(function() {
+      if (profileEditorCard && profileEditorCard.visible) {
+        var targetY = Math.max(0, contentFlick.contentHeight - contentFlick.height)
+        contentFlick.contentY = targetY
+      }
+    })
+  }
+
+  readonly property bool draftTimeValid: {
+    if (!draft) return false
+    var s = Policy.parseMinutes(draft.start)
+    var e = Policy.parseMinutes(draft.end)
+    return s >= 0 && e >= 0 && s !== e
+  }
+
+  function triggerTestAlert() {
+    if (!service) return
+    service.sendTestAlert()
+    if (general.popupsEnabled === false) {
+      testAlertNotice = "Sent to drawer (Show popups is off)"
+      noticeTimer.restart()
+    } else if (service.doNotDisturb) {
+      testAlertNotice = "Sent silently (Focus / Mute is active)"
+      noticeTimer.restart()
+    } else {
+      testAlertNotice = "Test alert sent"
+      noticeTimer.restart()
     }
   }
 
@@ -405,19 +458,21 @@ FloatingWindow {
     property int maxVal: 100
     property int step: 1
     property string suffix: ""
+    property bool interactive: true
     signal changed(int nextVal)
     height: Style.space(28)
-    width: Style.space(104)
+    width: Style.space(108)
     radius: Style.space(5)
     color: win.ctrlBg
     border.width: 1
     border.color: win.edge
+    opacity: interactive ? 1 : 0.45
     Row {
       anchors.fill: parent
       Rectangle {
         width: Style.space(28); height: parent.height; color: "transparent"
-        Text { anchors.centerIn: parent; text: "−"; color: sb.value > sb.minVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (sb.value > sb.minVal) sb.changed(Math.max(sb.minVal, sb.value - sb.step)) }
+        Text { anchors.centerIn: parent; text: "−"; color: sb.interactive && sb.value > sb.minVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+        MouseArea { anchors.fill: parent; enabled: sb.interactive; cursorShape: Qt.PointingHandCursor; onClicked: if (sb.value > sb.minVal) sb.changed(Math.max(sb.minVal, sb.value - sb.step)) }
       }
       Text {
         width: sb.width - Style.space(56); height: parent.height
@@ -431,8 +486,57 @@ FloatingWindow {
       }
       Rectangle {
         width: Style.space(28); height: parent.height; color: "transparent"
-        Text { anchors.centerIn: parent; text: "+"; color: sb.value < sb.maxVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (sb.value < sb.maxVal) sb.changed(Math.min(sb.maxVal, sb.value + sb.step)) }
+        Text { anchors.centerIn: parent; text: "+"; color: sb.interactive && sb.value < sb.maxVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+        MouseArea { anchors.fill: parent; enabled: sb.interactive; cursorShape: Qt.PointingHandCursor; onClicked: if (sb.value < sb.maxVal) sb.changed(Math.min(sb.maxVal, sb.value + sb.step)) }
+      }
+    }
+  }
+
+  component BoundInput: Rectangle {
+    id: bi
+    property string boundText: ""
+    property string placeholder: ""
+    property color textColor: win.ink
+    property bool interactive: true
+    signal committed(string value)
+    signal edited(string value)
+    height: Style.space(28)
+    radius: Style.space(5)
+    color: win.stageBg
+    border.width: 1
+    border.color: biInput.activeFocus ? win.activeNavBorder : win.edge
+    opacity: interactive ? 1 : 0.45
+
+    TextInput {
+      id: biInput
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(9)
+      anchors.rightMargin: Style.space(9)
+      verticalAlignment: TextInput.AlignVCenter
+      enabled: bi.interactive
+      clip: true
+      selectByMouse: true
+      color: bi.textColor
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      onTextEdited: bi.edited(text)
+      onEditingFinished: bi.committed(text)
+      Binding {
+        target: biInput
+        property: "text"
+        value: bi.boundText
+        when: !biInput.activeFocus
+      }
+      Text {
+        anchors.fill: parent
+        verticalAlignment: TextInput.AlignVCenter
+        visible: biInput.text.length === 0 && bi.placeholder.length > 0
+        textFormat: Text.PlainText
+        text: bi.placeholder
+        color: win.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        elide: Text.ElideRight
       }
     }
   }
@@ -442,6 +546,8 @@ FloatingWindow {
     id: focusScope
     anchors.fill: parent
     focus: true
+
+    readonly property bool typingInInput: !!(activeFocusItem && activeFocusItem instanceof TextInput)
 
     Keys.onPressed: function(event) {
       var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
@@ -453,19 +559,28 @@ FloatingWindow {
           return
         }
       }
-      if (ctrl && event.key === Qt.Key_Z) {
+      if (ctrl && event.key === Qt.Key_Z && !focusScope.typingInInput) {
         if (win.service && win.service.canUndoPolicy) {
           win.service.undoPolicy()
           event.accepted = true
         }
         return
       }
-      if (event.text === "/" && !searchField.activeFocus) {
+      if (event.text === "/" && !focusScope.typingInInput) {
         searchField.forceActiveFocus()
         event.accepted = true
         return
       }
       if (event.key === Qt.Key_Escape) {
+        if (focusScope.typingInInput) {
+          if (searchField.activeFocus && searchField.text.length > 0) {
+            searchField.text = ""
+            win.searchQuery = ""
+          }
+          focusScope.forceActiveFocus()
+          event.accepted = true
+          return
+        }
         if (win.helpOpen) { win.helpOpen = false; event.accepted = true; return }
         if (win.searchQuery.length > 0) { win.searchQuery = ""; searchField.text = ""; event.accepted = true; return }
         if (win.draft !== null) { win.draft = null; event.accepted = true; return }
@@ -522,6 +637,8 @@ FloatingWindow {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             verticalAlignment: TextInput.AlignVCenter
+            clip: true
+            selectByMouse: true
             color: win.ink
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall
@@ -601,6 +718,7 @@ FloatingWindow {
               Rectangle {
                 id: navBtn
                 readonly property bool isActive: win.activePane === modelData.id
+                readonly property bool hasMatch: win.paneHasMatch(modelData)
                 width: parent.width
                 height: Style.space(34)
                 radius: Style.space(6)
@@ -608,31 +726,39 @@ FloatingWindow {
                 border.width: navBtn.isActive ? 1 : 0
                 border.color: win.activeNavBorder
 
-                Row {
+                Text {
+                  id: navGlyph
                   anchors.left: parent.left
                   anchors.leftMargin: Style.space(10)
-                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: modelData.glyph
+                  color: navBtn.isActive ? win.accent : win.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                }
+                Text {
+                  anchors.left: navGlyph.right
+                  anchors.leftMargin: Style.space(9)
+                  anchors.right: matchDot.visible ? matchDot.left : parent.right
                   anchors.rightMargin: Style.space(8)
                   anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(9)
-                  Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: modelData.glyph
-                    color: navBtn.isActive ? win.accent : win.muted
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.body
-                  }
-                  Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: modelData.title
-                    color: navBtn.isActive ? win.ink : win.muted
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
-                    font.weight: navBtn.isActive ? Font.DemiBold : Font.Normal
-                    elide: Text.ElideRight
-                  }
+                  textFormat: Text.PlainText
+                  text: modelData.title
+                  color: navBtn.isActive ? win.ink : win.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  font.weight: navBtn.isActive ? Font.DemiBold : Font.Normal
+                  elide: Text.ElideRight
+                }
+                Rectangle {
+                  id: matchDot
+                  visible: navBtn.hasMatch && !navBtn.isActive
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(6); height: width; radius: width / 2
+                  color: win.accent
                 }
                 MouseArea {
                   id: navArea
@@ -662,12 +788,12 @@ FloatingWindow {
             Rectangle {
               anchors.verticalCenter: parent.verticalCenter
               width: Style.space(7); height: width; radius: width / 2
-              color: "#9ece6a"
+              color: win.okTone
             }
             Text {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: "Notifications 1.4"
+              text: "Notifications " + win.appVersion
               color: win.muted
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -697,25 +823,21 @@ FloatingWindow {
 
         Row {
           anchors.left: parent.left
-          anchors.leftMargin: Style.space(16)
+          anchors.leftMargin: Style.space(12)
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(8)
+          spacing: Style.space(4)
 
-          Text {
-            textFormat: Text.PlainText
-            text: "‹"
-            color: win.historyIdx > 0 ? win.ink : win.dim
-            font.family: Style.font.family
-            font.pixelSize: Style.font.subtitle
-            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.goBack() }
+          Rectangle {
+            width: Style.space(26); height: Style.space(26); radius: Style.space(5)
+            color: backArea.containsMouse && win.historyIdx > 0 ? Util.alpha(win.ink, 0.08) : "transparent"
+            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "‹"; color: win.historyIdx > 0 ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.subtitle }
+            MouseArea { id: backArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: win.goBack() }
           }
-          Text {
-            textFormat: Text.PlainText
-            text: "›"
-            color: win.historyIdx < win.paneHistory.length - 1 ? win.ink : win.dim
-            font.family: Style.font.family
-            font.pixelSize: Style.font.subtitle
-            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.goForward() }
+          Rectangle {
+            width: Style.space(26); height: Style.space(26); radius: Style.space(5)
+            color: fwdArea.containsMouse && win.historyIdx < win.paneHistory.length - 1 ? Util.alpha(win.ink, 0.08) : "transparent"
+            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "›"; color: win.historyIdx < win.paneHistory.length - 1 ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.subtitle }
+            MouseArea { id: fwdArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: win.goForward() }
           }
           Item { width: Style.space(6); height: 1 }
           Text {
@@ -726,6 +848,26 @@ FloatingWindow {
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             font.weight: Font.DemiBold
+          }
+          Text {
+            visible: win.testAlertNotice.length > 0
+            anchors.verticalCenter: parent.verticalCenter
+            leftPadding: Style.space(12)
+            textFormat: Text.PlainText
+            text: "· " + win.testAlertNotice
+            color: win.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+          Text {
+            visible: win.pickingColor
+            anchors.verticalCenter: parent.verticalCenter
+            leftPadding: Style.space(12)
+            textFormat: Text.PlainText
+            text: "· Click any pixel to pick color..."
+            color: win.warnTone
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
           }
         }
 
@@ -744,7 +886,7 @@ FloatingWindow {
           ActionBtn {
             label: "Test Alert"
             accentTone: true
-            onClicked: if (win.service) win.service.sendTestAlert()
+            onClicked: win.triggerTestAlert()
           }
           ActionBtn {
             label: "?"
@@ -767,7 +909,14 @@ FloatingWindow {
         contentHeight: mainCol.implicitHeight + Style.space(48)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+        QQC.ScrollBar.vertical: QQC.ScrollBar {
+          policy: QQC.ScrollBar.AsNeeded
+          contentItem: Rectangle {
+            implicitWidth: 5
+            radius: 3
+            color: Util.alpha(win.ink, 0.24)
+          }
+        }
 
         Column {
           id: mainCol
@@ -817,6 +966,7 @@ FloatingWindow {
 
             // Live Bar Preview stage
             Rectangle {
+              visible: win.searchQuery.trim().length === 0
               width: parent.width
               height: Style.space(86)
               radius: Style.space(6)
@@ -862,7 +1012,7 @@ FloatingWindow {
                       required property int modelData
                       readonly property bool isCur: modelData === 1
                       readonly property bool hasUnread: modelData === 2 && win.ws.showOnSwitcher !== false
-                      readonly property bool isMuted: win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0
+                      readonly property bool isMuted: !!(win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0)
                       readonly property string style: String(win.ws.badgeStyle || "Dot")
                       height: Style.space(22)
                       width: (hasUnread && style === "Count") ? Style.space(38) : Style.space(26)
@@ -907,7 +1057,7 @@ FloatingWindow {
                         visible: isMuted
                         anchors.top: parent.top; anchors.right: parent.right; anchors.margins: Style.space(2)
                         width: Style.space(5); height: width; radius: width / 2
-                        color: "#e0af68"
+                        color: win.warnTone
                       }
                     }
                   }
@@ -922,17 +1072,26 @@ FloatingWindow {
                   font.pixelSize: Style.font.caption
                 }
 
+                // Bell widget preview reflecting general.badge (Count | Dot | Highlight | None)
                 Rectangle {
+                  readonly property string bellBadge: String(win.general.badge || "Count")
+                  readonly property int cnt: win.service ? Math.max(3, win.service.unreadCount) : 3
                   anchors.right: parent.right; anchors.rightMargin: Style.space(10)
                   anchors.verticalCenter: parent.verticalCenter
-                  height: Style.space(24); width: Style.space(54); radius: Style.space(5)
-                  color: win.activeNavBg
-                  border.width: 1; border.color: win.activeNavBorder
+                  height: Style.space(24)
+                  width: bellPreviewTxt.implicitWidth + Style.space(18)
+                  radius: Style.space(5)
+                  color: bellBadge === "Highlight" ? win.accent : win.activeNavBg
+                  border.width: 1
+                  border.color: bellBadge === "Highlight" ? win.accent : win.activeNavBorder
                   Text {
+                    id: bellPreviewTxt
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
-                    text: "\u{f009a}  " + (win.service ? win.service.unreadCount : 0)
-                    color: win.accent
+                    text: parent.bellBadge === "Count" ? ("\u{f009a}  " + parent.cnt)
+                        : parent.bellBadge === "Dot" ? "\u{f009a} ·"
+                        : "\u{f009a}"
+                    color: parent.bellBadge === "Highlight" ? win.onAccent : win.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                     font.weight: Font.DemiBold
@@ -941,7 +1100,7 @@ FloatingWindow {
               }
             }
 
-            Kicker { text: "NOTIFICATION TYPES" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "NOTIFICATION TYPES" }
             FlatRow {
               topRule: false
               title: "Show popups"
@@ -970,14 +1129,16 @@ FloatingWindow {
               }
             }
 
-            Kicker { text: "BANNERS & INTERACTION" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "BANNERS & INTERACTION" }
             FlatRow {
               topRule: false
               title: "Banner duration"
-              subtitle: "Seconds before a popup tucks into the drawer"
+              subtitle: win.general.keepBannersUntilActed ? "Disabled while Keep banners until acted is on" : "Seconds before a popup tucks into the drawer"
+              dimmed: !!win.general.keepBannersUntilActed
               StepperBox {
                 value: Math.round(Policy.clampBannerDuration(win.general.bannerDurationMs !== undefined ? win.general.bannerDurationMs : 7000) / 1000)
                 minVal: 2; maxVal: 60; step: 1; suffix: " s"
+                interactive: !win.general.keepBannersUntilActed
                 onChanged: function(v) { win.generalField("bannerDurationMs", v * 1000) }
               }
             }
@@ -998,11 +1159,16 @@ FloatingWindow {
             }
             FlatRow {
               title: "Rich media thumbnails"
-              subtitle: "Show inline previews for screenshots and album art"
-              RectSwitch { checked: win.general.showMediaThumbnails !== false; onToggled: function(v) { win.generalField("showMediaThumbnails", v) } }
+              subtitle: win.general.showBody === false ? "Requires Show notification body" : "Show inline previews for screenshots and album art"
+              dimmed: win.general.showBody === false
+              RectSwitch {
+                checked: win.general.showMediaThumbnails !== false
+                interactive: win.general.showBody !== false
+                onToggled: function(v) { win.generalField("showMediaThumbnails", v) }
+              }
             }
 
-            Kicker { text: "HISTORY & RETENTION" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "HISTORY & RETENTION" }
             FlatRow {
               topRule: false
               title: "Bar badge"
@@ -1027,7 +1193,7 @@ FloatingWindow {
               subtitle: "Maximum notifications retained in history"
               StepperBox {
                 value: Number(win.general.maxItems !== undefined ? win.general.maxItems : 400)
-                minVal: 50; maxVal: 1000; step: 50; suffix: ""
+                minVal: 50; maxVal: 2000; step: 50; suffix: ""
                 onChanged: function(v) { win.generalField("maxItems", v) }
               }
             }
@@ -1035,9 +1201,9 @@ FloatingWindow {
               title: "Default snooze"
               subtitle: "Minutes used by the one-click Snooze action on cards"
               StepperBox {
-                value: Policy.clampSnoozeMinutes(win.general.defaultSnoozeMinutes)
-                minVal: 5; maxVal: 120; step: 5; suffix: " m"
-                onChanged: function(v) { win.generalField("defaultSnoozeMinutes", v) }
+                value: Policy.clampSnoozeMinutes(win.general.defaultSnoozeMin)
+                minVal: 1; maxVal: 1440; step: 5; suffix: " m"
+                onChanged: function(v) { win.generalField("defaultSnoozeMin", v) }
               }
             }
           }
@@ -1049,6 +1215,7 @@ FloatingWindow {
 
             // 24-hour Schedule Timeline Stage
             Rectangle {
+              visible: win.searchQuery.trim().length === 0
               width: parent.width
               height: Style.space(98)
               radius: Style.space(6)
@@ -1070,7 +1237,7 @@ FloatingWindow {
                 anchors.right: parent.right; anchors.rightMargin: Style.space(12); y: Style.space(7)
                 label: "+ New Profile"
                 primary: true
-                onClicked: win.draft = win.newDraft()
+                onClicked: { win.draft = win.newDraft(); win.scrollToProfileEditor() }
               }
 
               // Timeline bar
@@ -1091,12 +1258,14 @@ FloatingWindow {
                     required property var modelData
                     required property int index
                     anchors.fill: parent
-                    readonly property int startM: win.parseTimeMinutes(modelData.start)
-                    readonly property int endM: win.parseTimeMinutes(modelData.end)
-                    readonly property bool overnight: endM <= startM
-                    readonly property color tone: index % 2 === 0 ? "#bb9af7" : win.accent
+                    readonly property int startM: Policy.parseMinutes(modelData.start)
+                    readonly property int endM: Policy.parseMinutes(modelData.end)
+                    readonly property bool validSpan: startM >= 0 && endM >= 0 && startM !== endM
+                    readonly property bool overnight: validSpan && endM < startM
+                    readonly property color tone: index % 2 === 0 ? win.altTone : win.accent
                     // First segment
                     Rectangle {
+                      visible: parent.validSpan
                       x: parent.width * (Math.max(0, startM) / 1440.0)
                       y: 2; height: parent.height - 4
                       width: Math.max(4, parent.width * ((overnight ? (1440 - startM) : (endM - startM)) / 1440.0))
@@ -1105,7 +1274,10 @@ FloatingWindow {
                       border.width: 1; border.color: Util.alpha(tone, modelData.enabled ? 0.85 : 0.35)
                       Text {
                         visible: parent.width > Style.space(44)
-                        anchors.centerIn: parent
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: Style.space(4); anchors.rightMargin: Style.space(4)
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
                         textFormat: Text.PlainText
                         text: String(modelData.name || "Profile")
                         color: tone
@@ -1117,7 +1289,7 @@ FloatingWindow {
                     }
                     // Wrapped morning segment for overnight profiles
                     Rectangle {
-                      visible: overnight && endM > 0
+                      visible: parent.overnight && endM > 0
                       x: 2; y: 2; height: parent.height - 4
                       width: Math.max(4, parent.width * (endM / 1440.0) - 2)
                       radius: Style.space(3)
@@ -1125,7 +1297,8 @@ FloatingWindow {
                       border.width: 1; border.color: Util.alpha(tone, modelData.enabled ? 0.85 : 0.35)
                       Text {
                         visible: parent.width > Style.space(44)
-                        anchors.left: parent.left; anchors.leftMargin: Style.space(6)
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: Style.space(6); anchors.rightMargin: Style.space(4)
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: String(modelData.name || "Profile")
@@ -1133,6 +1306,7 @@ FloatingWindow {
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption - 1
                         font.weight: Font.DemiBold
+                        elide: Text.ElideRight
                       }
                     }
                   }
@@ -1145,7 +1319,7 @@ FloatingWindow {
                   }
                   x: Math.round(parent.width * frac)
                   y: -3; width: 2; height: parent.height + 6
-                  color: "#9ece6a"
+                  color: win.okTone
                 }
               }
 
@@ -1161,7 +1335,7 @@ FloatingWindow {
               }
             }
 
-            Kicker { text: "WORKSPACES (P1–P6)" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "WORKSPACES (P1–P6)" }
             FlatRow {
               topRule: false
               title: "Scope drawer to current page"
@@ -1177,7 +1351,7 @@ FloatingWindow {
                   model: [1, 2, 3, 4, 5, 6]
                   delegate: Rectangle {
                     required property int modelData
-                    readonly property bool isMuted: win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0
+                    readonly property bool isMuted: !!(win.ws.mutedPages && win.ws.mutedPages.indexOf(modelData) >= 0)
                     width: Style.space(36); height: Style.space(26); radius: Style.space(5)
                     color: isMuted ? Util.alpha(win.danger, 0.18) : win.ctrlBg
                     border.width: 1
@@ -1200,13 +1374,14 @@ FloatingWindow {
               }
             }
 
-            Kicker { text: "SCHEDULED PROFILES" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "SCHEDULED PROFILES" }
             Repeater {
               model: win.profiles
               delegate: Rectangle {
                 required property var modelData
                 required property int index
                 readonly property bool isEditing: !!(win.draft && String(win.draft.id) === String(modelData.id))
+                visible: win.matchesSearch(String(modelData.name || "") + " " + String(modelData.shortcut || "") + " profile schedule")
                 width: parent.width
                 height: Style.space(54)
                 radius: Style.space(6)
@@ -1222,7 +1397,7 @@ FloatingWindow {
                 Rectangle {
                   x: Style.space(8); anchors.verticalCenter: parent.verticalCenter
                   width: Style.space(9); height: width; radius: width / 2
-                  color: index % 2 === 0 ? "#bb9af7" : win.accent
+                  color: index % 2 === 0 ? win.altTone : win.accent
                 }
 
                 Column {
@@ -1231,12 +1406,14 @@ FloatingWindow {
                   anchors.verticalCenter: parent.verticalCenter
                   spacing: Style.space(2)
                   Text {
+                    width: parent.width
                     textFormat: Text.PlainText
                     text: String(modelData.name || "Untitled")
                     color: win.ink
                     font.family: Style.font.family
                     font.pixelSize: Style.font.body
                     font.weight: Font.DemiBold
+                    elide: Text.ElideRight
                   }
                   Text {
                     width: parent.width
@@ -1295,6 +1472,7 @@ FloatingWindow {
 
             // Inline 2-column Profile Editor
             Rectangle {
+              id: profileEditorCard
               visible: win.draft !== null
               width: parent.width
               height: edInner.implicitHeight + Style.space(28)
@@ -1322,16 +1500,12 @@ FloatingWindow {
                     Column {
                       width: parent.width; spacing: Style.space(4)
                       Text { text: "Name"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      Rectangle {
-                        width: parent.width; height: Style.space(30); radius: Style.space(5)
-                        color: win.stageBg; border.width: 1; border.color: win.edge
-                        TextInput {
-                          anchors.fill: parent; anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10)
-                          verticalAlignment: TextInput.AlignVCenter
-                          color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                          text: win.draft ? String(win.draft.name || "") : ""
-                          onTextChanged: if (win.draft) win.draft.name = text
-                        }
+                      BoundInput {
+                        width: parent.width
+                        boundText: win.draft ? String(win.draft.name || "") : ""
+                        placeholder: "Focus Profile"
+                        onEdited: function(v) { if (win.draft) win.draft.name = v }
+                        onCommitted: function(v) { if (win.draft) win.draft.name = v }
                       }
                     }
 
@@ -1377,33 +1551,23 @@ FloatingWindow {
                       width: parent.width; spacing: Style.space(8)
                       Column {
                         width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
-                        Text { text: "Starts"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                        Rectangle {
-                          width: parent.width; height: Style.space(30); radius: Style.space(5)
-                          color: win.stageBg; border.width: 1; border.color: win.edge
-                          TextInput {
-                            anchors.fill: parent; anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10)
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                            text: win.draft ? String(win.draft.start || "09:00") : ""
-                            onTextChanged: if (win.draft) win.draft.start = text
-                          }
+                        Text { text: "Starts (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                        BoundInput {
+                          width: parent.width
+                          boundText: win.draft ? String(win.draft.start || "09:00") : ""
+                          onEdited: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.start = v; win.draft = d2 } }
+                          onCommitted: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.start = v; win.draft = d2 } }
                         }
                       }
                       Text { anchors.bottom: parent.bottom; bottomPadding: Style.space(6); text: "→"; color: win.muted; font.family: Style.font.family }
                       Column {
                         width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
-                        Text { text: "Ends"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                        Rectangle {
-                          width: parent.width; height: Style.space(30); radius: Style.space(5)
-                          color: win.stageBg; border.width: 1; border.color: win.edge
-                          TextInput {
-                            anchors.fill: parent; anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10)
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                            text: win.draft ? String(win.draft.end || "12:00") : ""
-                            onTextChanged: if (win.draft) win.draft.end = text
-                          }
+                        Text { text: "Ends (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                        BoundInput {
+                          width: parent.width
+                          boundText: win.draft ? String(win.draft.end || "12:00") : ""
+                          onEdited: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.end = v; win.draft = d2 } }
+                          onCommitted: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.end = v; win.draft = d2 } }
                         }
                       }
                     }
@@ -1411,22 +1575,13 @@ FloatingWindow {
                     Column {
                       width: parent.width; spacing: Style.space(4)
                       Text { text: "Shortcut key (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      Rectangle {
-                        width: parent.width; height: Style.space(30); radius: Style.space(5)
-                        color: win.stageBg; border.width: 1; border.color: win.edge
-                        TextInput {
-                          anchors.fill: parent; anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10)
-                          verticalAlignment: TextInput.AlignVCenter
-                          color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                          text: win.draft ? String(win.draft.shortcut || "") : ""
-                          onTextChanged: if (win.draft) win.draft.shortcut = text
-                          Text {
-                            anchors.fill: parent; verticalAlignment: TextInput.AlignVCenter
-                            visible: parent.text.length === 0
-                            text: "e.g. SUPER + ALT + 1"
-                            color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                          }
-                        }
+                      BoundInput {
+                        width: parent.width
+                        boundText: win.draft ? String(win.draft.shortcut || "") : ""
+                        placeholder: "e.g. SUPER + ALT + 1"
+                        textColor: win.accent
+                        onEdited: function(v) { if (win.draft) win.draft.shortcut = v }
+                        onCommitted: function(v) { if (win.draft) win.draft.shortcut = v }
                       }
                     }
                   }
@@ -1495,20 +1650,17 @@ FloatingWindow {
                     Column {
                       width: parent.width; spacing: Style.space(4)
                       Text { text: "Allowed apps (comma-separated)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                      Rectangle {
-                        width: parent.width; height: Style.space(30); radius: Style.space(5)
-                        color: win.stageBg; border.width: 1; border.color: win.edge
-                        TextInput {
-                          anchors.fill: parent; anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10)
-                          verticalAlignment: TextInput.AlignVCenter
-                          color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                          text: win.draft && win.draft.allowApps ? Array.from(win.draft.allowApps).join(", ") : ""
-                          onEditingFinished: {
-                            if (!win.draft) return
-                            var d2 = Object.assign({}, win.draft)
-                            d2.allowApps = text.split(",").map(function(s) { return s.trim() }).filter(Boolean)
-                            win.draft = d2
-                          }
+                      BoundInput {
+                        width: parent.width
+                        boundText: win.draft && win.draft.allowApps ? Array.from(win.draft.allowApps).join(", ") : ""
+                        placeholder: "cursor, slack"
+                        onEdited: function(v) {
+                          if (!win.draft) return
+                          win.draft.allowApps = v.split(",").map(function(s) { return s.trim() }).filter(Boolean)
+                        }
+                        onCommitted: function(v) {
+                          if (!win.draft) return
+                          win.draft.allowApps = v.split(",").map(function(s) { return s.trim() }).filter(Boolean)
                         }
                       }
                     }
@@ -1518,8 +1670,8 @@ FloatingWindow {
                       Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Priority (higher wins overlap)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       StepperBox {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        value: win.draft ? Number(win.draft.priority || 10) : 10
-                        minVal: 0; maxVal: 100; step: 5
+                        value: win.draft && win.draft.priority !== undefined ? Number(win.draft.priority) : 10
+                        minVal: -999; maxVal: 999; step: 5
                         onChanged: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.priority = v; win.draft = d2 } }
                       }
                     }
@@ -1533,13 +1685,17 @@ FloatingWindow {
                   Text {
                     anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: win.draft ? ("Priority " + Number(win.draft.priority || 10)) : ""
-                    color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
+                    text: !win.draftTimeValid
+                      ? "Enter valid HH:MM start & end times (must differ)"
+                      : ("Priority " + (win.draft && win.draft.priority !== undefined ? Number(win.draft.priority) : 10))
+                    color: !win.draftTimeValid ? win.danger : win.muted
+                    font.family: Style.font.family; font.pixelSize: Style.font.caption
                   }
                   Row {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                     spacing: Style.space(8)
                     ActionBtn {
+                      visible: !!(win.draft && !win.draft.isNew)
                       label: "Delete"; dangerTone: true
                       onClicked: {
                         if (win.service && win.draft) win.service.commitProfile(win.draft.id, null)
@@ -1552,9 +1708,11 @@ FloatingWindow {
                     }
                     ActionBtn {
                       label: "Save profile"; primary: true
+                      interactive: win.draftTimeValid
                       onClicked: {
-                        if (win.service && win.draft) {
+                        if (win.service && win.draft && win.draftTimeValid) {
                           var p = Object.assign({}, win.draft)
+                          delete p.isNew
                           if (!String(p.name || "").trim()) p.name = "Focus Profile"
                           win.service.upsertProfile(p)
                         }
@@ -1572,23 +1730,11 @@ FloatingWindow {
             visible: win.activePane === "apps"
             width: parent.width
 
-            Kicker { text: "AGENT HANDOFF" }
-            FlatRow {
-              topRule: false
-              title: "Default agent skill"
-              subtitle: "Skill attached when sending a notification card to an agent"
-              SegControl {
-                options: ["computer-use", "omarchy-diagnose-crash"]
-                current: String(win.general.agentSkill || "computer-use")
-                onPicked: function(v) { win.generalField("agentSkill", v) }
-              }
-            }
-
-            Kicker { text: "DETECTED & CONFIGURED APPS" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "DETECTED & CONFIGURED APPS" }
             Text {
               visible: !win.service || !win.service.knownApps || win.service.knownApps.length === 0
               textFormat: Text.PlainText
-              text: "No apps seen yet. Send a Test Alert or wait for notifications to configure per-app rules."
+              text: "No apps seen yet. Click Test Alert or wait for notifications to configure per-app rules."
               color: win.muted
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
@@ -1600,14 +1746,14 @@ FloatingWindow {
               delegate: FlatRow {
                 required property var modelData
                 required property int index
-                readonly property string appKey: String(modelData.key || "")
-                readonly property string appName: String(modelData.name || appKey)
+                readonly property string appKey: String(modelData.appKey || "")
+                readonly property string appName: String(modelData.appName || appKey)
                 readonly property var rule: win.service && win.service.policy && win.service.policy.apps ? (win.service.policy.apps[appKey] || {}) : ({})
                 readonly property bool isMuted: !!(rule.muteBanners || rule.muteSound)
                 readonly property bool isAllowed: !!(win.service && win.service.policy && win.service.policy.globalMute && win.service.policy.globalMute.allowApps && win.service.policy.globalMute.allowApps.indexOf(appKey) >= 0)
                 topRule: index > 0
                 title: appName
-                subtitle: isMuted ? "Muted (banners & sound off)" : (rule.coalesce === "coalesce" ? "Coalescing updates into one card" : "Stacking notifications individually")
+                subtitle: isMuted ? "Muted (banners & sound off)" : (rule.coalesce === "latest" ? "Coalescing updates into latest card" : "Stacking notifications individually")
                 Row {
                   spacing: Style.space(8)
                   ActionBtn {
@@ -1617,13 +1763,13 @@ FloatingWindow {
                   }
                   SegControl {
                     options: ["Stack", "Coalesce"]
-                    current: rule.coalesce === "coalesce" ? "Coalesce" : "Stack"
-                    onPicked: function(v) { if (win.service) win.service.setAppCoalesce(appKey, appName, v === "Coalesce" ? "coalesce" : "stack") }
+                    current: rule.coalesce === "latest" ? "Coalesce" : "Stack"
+                    onPicked: function(v) { if (win.service) win.service.setAppCoalesce(appKey, appName, v === "Coalesce" ? "latest" : "stack") }
                   }
                   RectSwitch {
                     anchors.verticalCenter: parent.verticalCenter
                     checked: !isMuted
-                    onToggled: function(v) { if (win.service) win.service.setAppMute(appKey, appName, !v, !v, v ? "off" : "forever") }
+                    onToggled: function(v) { if (win.service) win.service.setAppMute(appKey, appName, !v, !v, v ? "none" : "forever") }
                   }
                 }
               }
@@ -1637,6 +1783,7 @@ FloatingWindow {
 
             // Split Live Preview Stage
             Rectangle {
+              visible: win.searchQuery.trim().length === 0
               width: parent.width
               height: Style.space(170)
               radius: Style.space(6)
@@ -1648,7 +1795,7 @@ FloatingWindow {
               Text {
                 x: Style.space(14); y: Style.space(10)
                 textFormat: Text.PlainText
-                text: "LIVE PREVIEW — " + (win.d.showDrawerBackground === false ? "FLOATING MODE" : ("DRAWER " + Number(win.d.drawerOpacity) + "%")) + " · " + String(win.d.openAnimation || "Fan").toUpperCase()
+                text: "LIVE PREVIEW — " + (win.d.showDrawerBackground === false ? "FLOATING MODE" : ("DRAWER " + Math.round(opacitySlider.value) + "%")) + " · " + String(win.d.openAnimation || "Fan").toUpperCase()
                 color: win.muted
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
@@ -1663,8 +1810,8 @@ FloatingWindow {
                 height: Style.space(120)
                 radius: Style.space(win.d.radius)
                 color: win.cardBg
-                border.width: Math.max(1, win.d.thickness)
-                border.color: win.activeNavBorder
+                border.width: Number(win.d.thickness)
+                border.color: win.service ? win.service.outline : win.activeNavBorder
 
                 Rectangle {
                   x: Style.space(12); y: Style.space(12)
@@ -1711,7 +1858,7 @@ FloatingWindow {
                   x: Style.space(8); y: Style.space(42)
                   width: parent.width - Style.space(16); height: Style.space(62)
                   radius: Style.space(win.d.radius)
-                  color: win.cardBg; border.width: Math.max(1, win.d.thickness); border.color: win.edge
+                  color: win.cardBg; border.width: Number(win.d.thickness); border.color: win.service ? win.service.outline : win.edge
                   Text { x: Style.space(10); y: Style.space(8); text: "SLACK · 3 new"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold }
                   Text { x: Style.space(10); y: Style.space(24); text: "Alex: Ready for release?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Medium }
                   Text { x: Style.space(10); y: Style.space(41); text: "Click stack to unfold"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
@@ -1719,7 +1866,7 @@ FloatingWindow {
               }
             }
 
-            Kicker { text: "THEME" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "THEME" }
             FlatRow {
               topRule: false
               title: "Color mode"
@@ -1733,7 +1880,7 @@ FloatingWindow {
 
             // Custom palette swatches (revealed only in Custom mode)
             Rectangle {
-              visible: win.d.mode === "Custom"
+              visible: win.d.mode === "Custom" && win.matchesSearch("custom color swatches palette panel card primary muted accent urgent eyedropper")
               width: parent.width
               height: customGrid.implicitHeight + Style.space(20)
               radius: Style.space(6)
@@ -1770,18 +1917,13 @@ FloatingWindow {
                       width: Style.space(100)
                       textFormat: Text.PlainText; text: modelData.label
                       color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
                     }
-                    Rectangle {
+                    BoundInput {
                       anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(86); height: Style.space(26); radius: Style.space(4)
-                      color: win.stageBg; border.width: 1; border.color: win.edge
-                      TextInput {
-                        anchors.fill: parent; anchors.leftMargin: Style.space(8); anchors.rightMargin: Style.space(8)
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption
-                        text: String(win.d[modelData.key] || "")
-                        onEditingFinished: if (Policy.hexRgb(text.trim())) win.setColor(modelData.key, text.trim())
-                      }
+                      width: Style.space(90); height: Style.space(26)
+                      boundText: String(win.d[modelData.key] || "")
+                      onCommitted: function(v) { if (Policy.hexRgb(v.trim())) win.setColor(modelData.key, v.trim()) }
                     }
                     ActionBtn {
                       anchors.verticalCenter: parent.verticalCenter
@@ -1793,7 +1935,7 @@ FloatingWindow {
               }
             }
 
-            Kicker { text: "DRAWER CHROME & MOTION" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "DRAWER CHROME & MOTION" }
             FlatRow {
               topRule: false
               title: "Drawer background"
@@ -1807,18 +1949,51 @@ FloatingWindow {
               Row {
                 spacing: Style.space(10)
                 QQC.Slider {
+                  id: opacitySlider
                   anchors.verticalCenter: parent.verticalCenter
                   width: Style.space(150)
                   from: 0; to: 100; stepSize: 5
                   enabled: win.d.showDrawerBackground !== false
-                  value: Number(win.d.drawerOpacity !== undefined ? win.d.drawerOpacity : 100)
-                  onMoved: win.designField("drawerOpacity", Math.round(value))
+                  Binding {
+                    target: opacitySlider
+                    property: "value"
+                    value: Number(win.d.drawerOpacity !== undefined ? win.d.drawerOpacity : 100)
+                    when: !opacitySlider.pressed
+                  }
+                  onPressedChanged: {
+                    if (!pressed) {
+                      var rounded = Math.round(value)
+                      if (rounded !== Number(win.d.drawerOpacity)) win.designField("drawerOpacity", rounded)
+                    }
+                  }
+                  background: Rectangle {
+                    x: opacitySlider.leftPadding
+                    y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
+                    width: opacitySlider.availableWidth
+                    height: 5
+                    radius: 3
+                    color: win.stageBg
+                    border.width: 1; border.color: win.edge
+                    Rectangle {
+                      width: opacitySlider.visualPosition * parent.width
+                      height: parent.height
+                      radius: 3
+                      color: opacitySlider.enabled ? win.accent : win.dim
+                    }
+                  }
+                  handle: Rectangle {
+                    x: opacitySlider.leftPadding + opacitySlider.visualPosition * (opacitySlider.availableWidth - width)
+                    y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
+                    width: 12; height: 16; radius: 3
+                    color: opacitySlider.enabled ? win.ink : win.muted
+                    border.width: 1; border.color: opacitySlider.enabled ? win.accent : win.edge
+                  }
                 }
                 Text {
                   anchors.verticalCenter: parent.verticalCenter
                   width: Style.space(36); horizontalAlignment: Text.AlignRight
                   textFormat: Text.PlainText
-                  text: Math.round(Number(win.d.drawerOpacity !== undefined ? win.d.drawerOpacity : 100)) + "%"
+                  text: Math.round(opacitySlider.value) + "%"
                   color: win.d.showDrawerBackground !== false ? win.ink : win.dim
                   font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
                 }
@@ -1830,27 +2005,15 @@ FloatingWindow {
               dimmed: win.d.showDrawerBackground === false
               Row {
                 spacing: Style.space(6)
-                Rectangle {
+                BoundInput {
                   anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(96); height: Style.space(28); radius: Style.space(5)
-                  color: win.stageBg; border.width: 1; border.color: win.edge
-                  opacity: win.d.showDrawerBackground !== false ? 1 : 0.45
-                  TextInput {
-                    anchors.fill: parent; anchors.leftMargin: Style.space(8); anchors.rightMargin: Style.space(8)
-                    verticalAlignment: TextInput.AlignVCenter
-                    enabled: win.d.showDrawerBackground !== false
-                    color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption
-                    text: String(win.d.drawerBgColor || "")
-                    onEditingFinished: {
-                      var v = text.trim()
-                      if (!v || Policy.hexRgb(v)) win.designField("drawerBgColor", v)
-                    }
-                    Text {
-                      anchors.fill: parent; verticalAlignment: TextInput.AlignVCenter
-                      visible: parent.text.length === 0
-                      text: "Theme"
-                      color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption
-                    }
+                  width: Style.space(96)
+                  interactive: win.d.showDrawerBackground !== false
+                  boundText: String(win.d.drawerBgColor || "")
+                  placeholder: "Theme"
+                  onCommitted: function(v) {
+                    var trimmed = v.trim()
+                    if (!trimmed || Policy.hexRgb(trimmed)) win.designField("drawerBgColor", trimmed)
                   }
                 }
                 ActionBtn {
@@ -1875,33 +2038,38 @@ FloatingWindow {
               }
             }
 
-            Kicker { text: "GEOMETRY & BORDERS" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "GEOMETRY & BORDERS" }
             Row {
+              visible: win.matchesSearch("geometry panel pad card radius gap group spacing")
               width: parent.width
               spacing: Style.space(8)
-              readonly property real cardW: (width - Style.space(24)) / 4
+              readonly property real cardW: (width - Style.space(32)) / 5
               Repeater {
                 model: [
-                  { key: "panelPadding", label: "Panel pad", min: 6, max: 24, step: 2 },
-                  { key: "cardPadding",  label: "Card pad",  min: 6, max: 22, step: 1 },
-                  { key: "radius",       label: "Radius",    min: 0, max: 20, step: 2 },
-                  { key: "gap",          label: "Card gap",  min: 2, max: 18, step: 2 }
+                  { key: "panelPadding", label: "Panel pad", min: 4, max: 32, step: 2 },
+                  { key: "cardPadding",  label: "Card pad",  min: 4, max: 28, step: 1 },
+                  { key: "radius",       label: "Radius",    min: 0, max: 24, step: 2 },
+                  { key: "gap",          label: "Card gap",  min: 2, max: 24, step: 2 },
+                  { key: "groupGap",     label: "Group gap", min: 4, max: 32, step: 2 }
                 ]
                 delegate: Rectangle {
                   required property var modelData
-                  width: parent.cardW; height: Style.space(58); radius: Style.space(6)
+                  readonly property int curVal: Number(win.d[modelData.key])
+                  width: parent.cardW; height: Style.space(60); radius: Style.space(6)
                   color: win.cardBg; border.width: 1; border.color: win.edge
                   Text { x: Style.space(10); y: Style.space(8); text: modelData.label; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                  Text { x: Style.space(10); y: Style.space(28); text: String(win.d[modelData.key]) + " px"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
+                  Text { x: Style.space(10); y: Style.space(30); text: String(curVal) + " px"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
                   Row {
-                    anchors.right: parent.right; anchors.rightMargin: Style.space(8); y: Style.space(26); spacing: Style.space(8)
-                    Text {
-                      text: "−"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.body
-                      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.designField(modelData.key, Math.max(modelData.min, Number(win.d[modelData.key]) - modelData.step)) }
+                    anchors.right: parent.right; anchors.rightMargin: Style.space(4); y: Style.space(26); spacing: Style.space(2)
+                    Rectangle {
+                      width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: "transparent"
+                      Text { anchors.centerIn: parent; text: "−"; color: curVal > modelData.min ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+                      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal > modelData.min) win.designField(modelData.key, Math.max(modelData.min, curVal - modelData.step)) }
                     }
-                    Text {
-                      text: "+"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.body
-                      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.designField(modelData.key, Math.min(modelData.max, Number(win.d[modelData.key]) + modelData.step)) }
+                    Rectangle {
+                      width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: "transparent"
+                      Text { anchors.centerIn: parent; text: "+"; color: curVal < modelData.max ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+                      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal < modelData.max) win.designField(modelData.key, Math.min(modelData.max, curVal + modelData.step)) }
                     }
                   }
                 }
@@ -1916,6 +2084,31 @@ FloatingWindow {
                 options: ["Theme", "Subtle", "Accent", "Custom"]
                 current: String(win.d.border || "Theme")
                 onPicked: function(v) { win.designField("border", v) }
+              }
+            }
+            FlatRow {
+              visible: win.d.border === "Custom" && win.matchesSearch("custom border color hex eyedropper")
+              title: "Custom border color"
+              subtitle: "Hex color used when Border style is set to Custom"
+              Row {
+                spacing: Style.space(6)
+                Rectangle {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(20); height: width; radius: Style.space(4)
+                  color: String(win.d.hex || "#758399")
+                  border.width: 1; border.color: win.edge
+                }
+                BoundInput {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(96)
+                  boundText: String(win.d.hex || "#758399")
+                  onCommitted: function(v) { if (Policy.hexRgb(v.trim())) win.setColor("hex", v.trim()) }
+                }
+                ActionBtn {
+                  anchors.verticalCenter: parent.verticalCenter
+                  glyph: "\u{f020a}"
+                  onClicked: win.pickScreenColor("hex")
+                }
               }
             }
             FlatRow {
@@ -1942,25 +2135,22 @@ FloatingWindow {
             visible: win.activePane === "shortcuts"
             width: parent.width
 
-            Kicker { text: "GLOBAL HYPRLAND SHORTCUTS" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "GLOBAL HYPRLAND SHORTCUTS" }
             FlatRow {
               topRule: false
               title: "Mute / unmute all notifications"
               subtitle: "Global DND toggle synced to ~/.config/hypr/kudos-notifications-shortcuts.lua"
               Row {
                 spacing: Style.space(6)
-                Rectangle {
-                  width: Style.space(180); height: Style.space(28); radius: Style.space(5)
-                  color: win.stageBg; border.width: 1; border.color: win.edge
-                  TextInput {
-                    anchors.fill: parent; anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10)
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                    text: String(win.shortcuts.muteAll || "")
-                    onEditingFinished: if (win.service) win.service.setShortcut("muteAll", text)
-                  }
+                BoundInput {
+                  width: Style.space(170)
+                  boundText: String(win.shortcuts.muteAll || "")
+                  placeholder: "Unbound"
+                  textColor: win.accent
+                  onCommitted: function(v) { if (win.service) win.service.setShortcut("muteAll", v) }
                 }
                 ActionBtn { label: "Default"; onClicked: if (win.service) win.service.setShortcut("muteAll", "SUPER + ALT + M") }
+                ActionBtn { label: "Clear"; interactive: String(win.shortcuts.muteAll || "").length > 0; onClicked: if (win.service) win.service.setShortcut("muteAll", "") }
               }
             }
             FlatRow {
@@ -1968,22 +2158,19 @@ FloatingWindow {
               subtitle: "Toggles mute on whichever workspace page (P1–P6) is active"
               Row {
                 spacing: Style.space(6)
-                Rectangle {
-                  width: Style.space(180); height: Style.space(28); radius: Style.space(5)
-                  color: win.stageBg; border.width: 1; border.color: win.edge
-                  TextInput {
-                    anchors.fill: parent; anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10)
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall
-                    text: String(win.shortcuts.muteWorkspace || "")
-                    onEditingFinished: if (win.service) win.service.setShortcut("muteWorkspace", text)
-                  }
+                BoundInput {
+                  width: Style.space(170)
+                  boundText: String(win.shortcuts.muteWorkspace || "")
+                  placeholder: "Unbound"
+                  textColor: win.accent
+                  onCommitted: function(v) { if (win.service) win.service.setShortcut("muteWorkspace", v) }
                 }
                 ActionBtn { label: "Default"; onClicked: if (win.service) win.service.setShortcut("muteWorkspace", "SUPER + ALT + W") }
+                ActionBtn { label: "Clear"; interactive: String(win.shortcuts.muteWorkspace || "").length > 0; onClicked: if (win.service) win.service.setShortcut("muteWorkspace", "") }
               }
             }
 
-            Kicker { text: "PROFILE SHORTCUTS" }
+            Kicker { visible: win.searchQuery.trim().length === 0; text: "PROFILE SHORTCUTS" }
             Repeater {
               model: win.profiles
               delegate: FlatRow {
@@ -2002,13 +2189,21 @@ FloatingWindow {
         }
       }
 
+      // Click-outside backdrop for keyboard help popover
+      MouseArea {
+        visible: win.helpOpen
+        anchors.fill: parent
+        z: 19
+        onClicked: win.helpOpen = false
+      }
+
       // Keyboard shortcuts help popover
       Rectangle {
         visible: win.helpOpen
         anchors.top: topbar.bottom
         anchors.right: parent.right
         anchors.margins: Style.space(12)
-        width: Style.space(260)
+        width: Style.space(264)
         height: helpCol.implicitHeight + Style.space(24)
         radius: Style.space(6)
         color: win.cardBg
@@ -2020,12 +2215,22 @@ FloatingWindow {
           id: helpCol
           x: Style.space(14); y: Style.space(12)
           width: parent.width - Style.space(28)
-          spacing: Style.space(6)
+          spacing: Style.space(7)
           Text { text: "KEYBOARD SHORTCUTS"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Bold; font.letterSpacing: 1.0 }
-          Text { text: "Ctrl+1..5   Switch panes"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-          Text { text: "/           Focus search"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-          Text { text: "Ctrl+Z      Undo last change"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-          Text { text: "Esc         Close window"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          Repeater {
+            model: [
+              { k: "Ctrl+1..5", v: "Switch panes" },
+              { k: "/",         v: "Focus search" },
+              { k: "Ctrl+Z",    v: "Undo last change" },
+              { k: "Esc",       v: "Blur / close window" }
+            ]
+            delegate: Row {
+              required property var modelData
+              width: parent.width
+              Text { width: Style.space(86); textFormat: Text.PlainText; text: modelData.k; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.DemiBold }
+              Text { textFormat: Text.PlainText; text: modelData.v; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+            }
+          }
         }
       }
     }
