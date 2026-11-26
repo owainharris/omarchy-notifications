@@ -17,8 +17,13 @@ events = {on=function(name, fn)
   assert(({["notification.created"]=true,["notification.updated"]=true,["settings.changed"]=true})[name] and type(fn)=="function")
   local slot={fn=fn}
   subs[name]=subs[name] or {}
+  assert(call("events.subscribe", name, true))
   table.insert(subs[name],slot)
-  return {dispose=function() slot.fn=nil end}
+  return {dispose=function()
+    slot.fn=nil
+    for _, other in ipairs(subs[name]) do if other.fn then return end end
+    assert(call("events.subscribe", name, false))
+  end}
 end}
 commands = {handle=function(id,fn) assert(type(fn)=="function"); assert(call("commands.handle", id)); handlers[id]=fn end}
 for namespace,methods in pairs({ui={"update"},settings={"get"},storage={"get","set","delete"},notifications={"post"},shortcuts={"register"},approvals={"resolve"}}) do
@@ -35,6 +40,6 @@ send({ready=true})
 while true do
   local msg=read()
   if msg.command then assert(handlers[msg.command],"Unhandled command")(msg.data)
-  else for _,slot in ipairs(subs[msg.event] or {}) do if slot.fn then slot.fn(msg.data) end end end
+  else for _,slot in ipairs(subs[msg.event] or {}) do if slot.fn then slot.fn(json.decode(json.encode(msg.data))) end end end
   send({done=msg.id})
 end

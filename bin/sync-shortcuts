@@ -86,7 +86,7 @@ def build_lua(policy):
             if combo and SAFE_ID.fullmatch(owner) and SAFE_ID.fullmatch(command):
                 if any(line.startswith(f"o.bind({lua_str(combo)},") for line in lines):
                     raise ValueError(f"Shortcut already bound: {combo}")
-                lines.append(f'o.bind({lua_str(combo)}, {lua_str(owner + ": " + command)}, '
+                lines.append(f'o.bind({lua_str(combo)}, {lua_str("WatchOut plugin: " + owner + ": " + command)}, '
                              f'{lua_str("omarchy-shell notifications pluginCommand " + owner + " " + command)})')
     lines.append("")
     return "\n".join(lines)
@@ -94,8 +94,7 @@ def build_lua(policy):
 
 def verify_bindings(rows):
     active = [row for row in rows if row["enabled"] and not row["error"] and row["bindings"]]
-    if not active:
-        return
+    expected = set()
     result = subprocess.run(["hyprctl", "-j", "binds"], capture_output=True, text=True, timeout=4, check=True)
     live = json.loads(result.stdout)
     for row in active:
@@ -106,11 +105,18 @@ def verify_bindings(rows):
                 mask |= {"SUPER":64, "ALT":8, "SHIFT":1, "CTRL":4, "CONTROL":4}[modifier]
             matches = [item for item in live if not item.get("submap") and item["modmask"] == mask
                        and item["key"].upper() == parts[-1].upper()]
-            label = row["manifest"]["id"] + ": " + binding["command"]
+            label = "WatchOut plugin: " + row["manifest"]["id"] + ": " + binding["command"]
+            expected.add((label, mask, parts[-1].upper()))
             if not matches:
                 raise ValueError("Shortcut missing. Load hypr.kudos-notifications-shortcuts from your Hyprland bindings.lua.")
             if len(matches) != 1 or matches[0]["description"] != label:
                 raise ValueError("Shortcut collision: " + binding["combo"])
+
+    for item in live:
+        if str(item.get("description", "")).startswith("WatchOut plugin: "):
+            identity = (item.get("description"), item.get("modmask"), item.get("key", "").upper())
+            if identity not in expected:
+                raise ValueError("Waiting for removed plugin shortcut: " + str(identity[0]))
 
 
 def main():

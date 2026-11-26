@@ -102,7 +102,7 @@ Item {
   }
   function pluginResolve(key,revision,choice) {
     var entry = entries.find(e => e.key === key && e.live && e.revision === revision)
-    if (!entry || entry.pluginAnswered || ["approve","decline"].indexOf(choice) < 0 ||
+    if (!entry || !Policy.isCursorApproval(entry) || entry.pluginAnswered || ["approve","decline"].indexOf(choice) < 0 ||
         !entry.actions.some(a => a.id === choice)) return false
     return invokeAction(key,choice)
   }
@@ -1430,10 +1430,11 @@ Item {
         try {
           var approval = actionId === "approve" || actionId === "decline"
           var entry = approval ? entryByKey(key) : null
+          if (entry && !Policy.isCursorApproval(entry)) entry = null
           if (entry && entry.pluginAnswered) return false
           if (entry) entry.pluginAnswered = true
           raw[i].invoke()
-        } catch (e) { return false }
+        } catch (e) { if (entry) entry.pluginAnswered = false; return false }
         if (!ref.resident) {
           dismissBanner(key)
           markClosed(key)

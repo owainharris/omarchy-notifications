@@ -122,6 +122,31 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "regular package file"):
             await self.stage(path)
 
+    async def test_unsubscribed_burst_and_independent_snapshots(self):
+        await self.install(self.package("""
+            commands.handle("last", function() end)
+            events.on("notification.created", function(e) e.data.value = 42 end)
+            events.on("notification.created", function(e) storage.set("answer", e.data.value) end)
+        """))
+        for _ in range(100):
+            await self.host.dispatch(dict(op="event", name="notification.updated", data={}))
+        await self.host.dispatch(dict(op="event", name="notification.created", data={"data": {"value": 7}}))
+        for _ in range(50):
+            if "answer" in self.host.rows[0]["storage"]:
+                break
+            await asyncio.sleep(.01)
+        self.assertEqual(self.host.rows[0]["storage"]["answer"], 7)
+
+    async def test_removed_binding_must_disappear(self):
+        adapter = importlib.machinery.SourceFileLoader("shortcuts", str(ROOT / "bin/sync-shortcuts")).load_module()
+        live = [{"description": "WatchOut plugin: example.build-desk: last", "key": "B", "modmask": 72}]
+        with patch.object(adapter.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps(live)
+            with self.assertRaisesRegex(ValueError, "removed plugin shortcut"):
+                adapter.verify_bindings([])
+            run.return_value.stdout = "[]"
+            adapter.verify_bindings([])
+
     async def test_invalid_archive(self):
         path = self.root / "invalid.zip"
         with zipfile.ZipFile(path, "w") as out:
@@ -163,8 +188,11 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(self.host.journal.read_text()), {"retry": True})
         self.host.sync = lambda: None
         await self.host.dispatch(dict(op="cancel"))
-        self.host.journal.unlink()
         self.host.sync = fail
+        with self.assertRaisesRegex(ValueError, "adapter unavailable"):
+            await self.host.dispatch(dict(op="toggle", owner=row["manifest"]["id"]))
+        self.assertFalse(self.host.rows[0]["enabled"])
+        self.assertFalse(self.host.workers)
         with self.assertRaisesRegex(ValueError, "adapter unavailable"):
             await self.host.dispatch(dict(op="remove", owner=row["manifest"]["id"]))
         self.assertEqual(json.loads(self.host.journal.read_text()), {"retry": True})

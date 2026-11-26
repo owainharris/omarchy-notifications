@@ -306,7 +306,11 @@ class Host:
         if op == "retry":
             self.reconcile()
             return
-        if self.journal.exists() and op not in (
+        owner = m.get("owner")
+        row = self.find(owner)
+        revoking = op == "remove" or (op == "toggle" and row and row["enabled"])
+        revoking_approval = op == "approval" and m.get("enabled") is False
+        if self.journal.exists() and not (revoking or revoking_approval) and op not in (
             "event",
             "command",
             "review",
@@ -315,8 +319,6 @@ class Host:
         ):
             self.reconcile()
             require(not self.recovery_error, self.recovery_error)
-        owner = m.get("owner")
-        row = self.find(owner)
         if op == "stage":
             self.stage_package(m)
         elif op == "cancel":
@@ -342,7 +344,7 @@ class Host:
             before = self.rows[:]
             needs_sync = False
             if op == "remove":
-                needs_sync = bool(row["bindings"])
+                needs_sync = bool(row["bindings"]) or self.journal.exists()
                 atomic_json(
                     self.journal, {"recover": [r for r in self.rows if r is not row]}
                 )
@@ -357,9 +359,10 @@ class Host:
                     if worker:
                         worker.stop()
                     raise ValueError("Private storage changed. Retry restart.")
-                needs_sync = bool(row["bindings"] or candidate["bindings"])
+                needs_sync = bool(row["bindings"] or candidate["bindings"]) or self.journal.exists()
                 if needs_sync:
-                    atomic_json(self.journal, {"recover": before})
+                    target = [candidate if r is row else r for r in self.rows] if revoking else before
+                    atomic_json(self.journal, {"recover": target})
                 self.rows[self.rows.index(row)] = candidate
             elif op == "approval":
                 row["approval"] = m["enabled"] is True
@@ -387,14 +390,16 @@ class Host:
                 )
             self.save()
             if op in ("remove", "toggle", "restart"):
-                if op == "remove":
+                if revoking:
+                    self.stop(owner)
+                    self.clean()
                     atomic_json(self.journal, {"retry": True})
                     self.snapshot()
                 try:
                     if needs_sync:
                         self.sync()
                 except Exception:
-                    if op != "remove":
+                    if not revoking:
                         if worker:
                             worker.stop()
                         self.rows = before
@@ -405,6 +410,7 @@ class Host:
                 if op != "remove":
                     self.attach(candidate, worker)
                 self.clean()
+                self.recovery_error = ""
                 self.journal.unlink(missing_ok=True)
         elif op == "event":
             for owner in list(self.workers):
@@ -434,7 +440,7 @@ class Host:
 
     def enqueue(self, owner, message):
         worker = self.workers.get(owner)
-        if worker:
+        if worker and ("event" not in message or message["event"] in worker.subscriptions):
             try:
                 worker.queue.put_nowait((message, worker.row.get("approvalEpoch")))
             except asyncio.QueueFull:
@@ -542,6 +548,13 @@ class Host:
             or any(r["bindings"] for r in self.rows)
         ):
             self.reconcile()
+            if self.recovery_error:
+                for row in self.rows:
+                    if row["bindings"]:
+                        self.stop(row["manifest"]["id"])
+                        row.update(error=self.recovery_error, bindings={}, models={})
+                self.save()
+                self.reconcile()
         self.snapshot()
         stream = asyncio.StreamReader(limit=1024 * 1024)
         await asyncio.get_running_loop().connect_read_pipe(

@@ -18,6 +18,7 @@ class Worker:
         self.manifest = row["manifest"]
         self.queue = asyncio.Queue(64)
         self.handlers = set()
+        self.subscriptions = set()
         self.task = self.proc = None
         self.active = False
         self.approval_epoch = None
@@ -102,6 +103,13 @@ class Worker:
         elif method == "settings.get":
             require(local_id(key) and key in row["values"], "invalid")
             return row["values"][key]
+        elif method == "events.subscribe":
+            require(key in ("settings.changed", "notification.created", "notification.updated") and type(value) is bool, "invalid subscription")
+            if value:
+                self.subscriptions.add(key)
+            else:
+                self.subscriptions.discard(key)
+            return True
         elif method == "commands.handle":
             require(any(c["id"] == key for c in self.manifest["commands"]), "invalid")
             self.handlers.add(key)
