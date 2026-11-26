@@ -381,3 +381,20 @@ test("resolveWebAppIdentity maps Teams and Outlook Edge PWAs to real app name an
   assert.equal(outlook.desktopEntry, "msedge-faolnafnngnfdaknnbpnkhgohbobgegn-Default")
   assert.equal(outlook.body, "Q4 Roadmap Review")
 })
+
+test("shortcuts normalize safely, default to non-conflicting combos, and persist per profile", () => {
+  const def = Policy.defaultPolicy()
+  assert.equal(def.shortcuts.muteAll, "SUPER + ALT + M")
+  assert.equal(def.shortcuts.muteWorkspace, "SUPER + ALT + W")
+  assert.equal(Policy.normalizeShortcut("super+alt+m"), "SUPER + ALT + M")
+  assert.equal(Policy.normalizeShortcut("super + ctrl + 1"), "SUPER + CTRL + 1")
+  assert.equal(Policy.normalizeShortcut("SUPER + M; rm -rf /"), "")
+
+  const pol = Policy.normalizePolicy({
+    shortcuts: { muteAll: "super + alt + q", muteWorkspace: "" },
+    profiles: [{ id: "focus", name: "Focus", enabled: false, days: [1], start: "09:00", end: "11:00", muteBanners: true, muteSound: true, shortcut: "super+alt+1" }]
+  })
+  assert.equal(pol.shortcuts.muteAll, "SUPER + ALT + Q")
+  assert.equal(pol.shortcuts.muteWorkspace, "")
+  assert.equal(pol.profiles[0].shortcut, "SUPER + ALT + 1")
+})

@@ -764,6 +764,64 @@ Item {
         }
 
         Section {
+          id: shortcutsSection
+          visible: view.tab === 0
+          title: "Shortcuts"
+          readonly property var sc: (view.service.policy && view.service.policy.shortcuts) ? view.service.policy.shortcuts : ({ muteAll: "SUPER + ALT + M", muteWorkspace: "SUPER + ALT + W" })
+          Group {
+            Item {
+              width: parent.width
+              height: scCol.implicitHeight + Style.space(22)
+              Column {
+                id: scCol
+                x: view.inset
+                y: Style.space(10)
+                width: parent.width - 2 * view.inset
+                spacing: Style.space(8)
+                FieldLabel { text: "Mute / unmute all notifications" }
+                Row {
+                  width: parent.width
+                  spacing: Style.space(6)
+                  Input {
+                    id: muteAllKeyInput
+                    width: parent.width - muteAllClear.width - Style.space(6)
+                    placeholderText: "e.g. SUPER + ALT + M"
+                    text: String(shortcutsSection.sc.muteAll || "")
+                    onEditingFinished: view.service.setShortcut("muteAll", text)
+                  }
+                  ChipButton {
+                    id: muteAllClear
+                    height: Style.space(30)
+                    text: "Clear"
+                    onClicked: { muteAllKeyInput.text = ""; view.service.setShortcut("muteAll", "") }
+                  }
+                }
+                Rectangle { width: parent.width; height: 1; color: view.hairline }
+                FieldLabel { text: "Mute / unmute current workspace" }
+                Row {
+                  width: parent.width
+                  spacing: Style.space(6)
+                  Input {
+                    id: muteWsKeyInput
+                    width: parent.width - muteWsClear.width - Style.space(6)
+                    placeholderText: "e.g. SUPER + ALT + W"
+                    text: String(shortcutsSection.sc.muteWorkspace || "")
+                    onEditingFinished: view.service.setShortcut("muteWorkspace", text)
+                  }
+                  ChipButton {
+                    id: muteWsClear
+                    height: Style.space(30)
+                    text: "Clear"
+                    onClicked: { muteWsKeyInput.text = ""; view.service.setShortcut("muteWorkspace", "") }
+                  }
+                }
+                Caption { width: parent.width; text: "Defaults avoid all Omarchy bindings. Changes apply live via Hyprland." }
+              }
+            }
+          }
+        }
+
+        Section {
           visible: view.tab === 0
           title: "App overrides"
           Group {
@@ -921,6 +979,17 @@ Item {
                       radius: height / 2
                       color: Util.alpha(view.ink, 0.06)
                       Caption { id: prioText; anchors.centerIn: parent; text: "Priority " + Commons.I18n.formatNumber(prof.modelData.priority || 0) }
+                    }
+                    Rectangle {
+                      visible: String(prof.modelData.shortcut || "").length > 0
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: scPillText.implicitWidth + Style.space(12)
+                      height: Style.space(18)
+                      radius: height / 2
+                      color: Util.alpha(view.accent, 0.14)
+                      border.width: 1
+                      border.color: Util.alpha(view.accent, 0.35)
+                      Caption { id: scPillText; anchors.centerIn: parent; color: view.accent; text: String(prof.modelData.shortcut || "") }
                     }
                   }
                   Item {
@@ -1459,7 +1528,7 @@ Item {
         if (!valid) return
         var pending = appInput.text.trim()
         if (pending) addApp(pending)
-        view.service.upsertProfile(Object.assign({}, view.draft, {name:nameField.text.trim(),days:days.slice().sort(),start:start.text,end:end.text,priority:priority.value,muteBanners:popups.checked,muteSound:sound.checked,allowApps:apps.slice(),mutedPages:pages.slice().sort()}))
+        view.service.upsertProfile(Object.assign({}, view.draft, {name:nameField.text.trim(),days:days.slice().sort(),start:start.text,end:end.text,priority:priority.value,muteBanners:popups.checked,muteSound:sound.checked,allowApps:apps.slice(),mutedPages:pages.slice().sort(),shortcut:Policy.normalizeShortcut(profShortcutField.text)}))
         view.draft = null
       }
 
@@ -1686,6 +1755,15 @@ Item {
               }
             }
             Caption { width: parent.width; text: "Leave all unselected to apply this profile to every workspace." }
+            Rectangle { width: parent.width; height: 1; color: view.hairline }
+            FieldLabel { text: "Shortcut (optional)" }
+            Input {
+              id: profShortcutField
+              width: parent.width
+              placeholderText: "e.g. SUPER + ALT + 1"
+              text: String(editor.p.shortcut || "")
+              maximumLength: 64
+            }
           }
         }
         Item {

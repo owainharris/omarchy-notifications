@@ -84,6 +84,9 @@ Item {
   readonly property string policyPath: stateDir + "/policy.json"
   readonly property string historyPath: stateDir + "/history.jsonl"
   readonly property string workspaceStatePath: stateDir + "/workspace-unread.json"
+  readonly property string shortcutsHelper:
+    Qt.resolvedUrl("bin/sync-shortcuts").toString().replace(/^file:\/\//, "")
+  property string lastSyncedShortcuts: ""
   readonly property string omarchyQuietPath:
     (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
     + "/omarchy/notifications/quiet.json"
@@ -344,10 +347,40 @@ Item {
     ])
   }
 
+  function shortcutsSignature(pol) {
+    var sc = pol && pol.shortcuts ? pol.shortcuts : {}
+    var pr = pol && Array.isArray(pol.profiles) ? pol.profiles.map(function(p) { return p.id + "=" + (p.shortcut || "") }) : []
+    return JSON.stringify([sc.muteAll || "", sc.muteWorkspace || "", pr])
+  }
+
+  function syncShortcutsIfChanged() {
+    var sig = shortcutsSignature(policy)
+    if (sig === lastSyncedShortcuts) return
+    lastSyncedShortcuts = sig
+    Quickshell.execDetached([shortcutsHelper])
+  }
+
+  function setShortcut(kind, combo) {
+    var next = Policy.normalizePolicy(policy)
+    if (kind === "muteAll" || kind === "muteWorkspace") {
+      next.shortcuts[kind] = Policy.normalizeShortcut(combo)
+      policy = next
+      savePolicy()
+    }
+  }
+
+  function toggleMuteCurrentPage() {
+    if (currentPage < 1 || currentPage > 6) return "none"
+    toggleMutedPage(currentPage)
+    var muted = policy.workspace.mutedPages.indexOf(currentPage) >= 0
+    return muted ? ("muted:" + currentPage) : ("unmuted:" + currentPage)
+  }
+
   function writePolicyNow() {
     ensureStateDirAndWrite(policyPath, JSON.stringify(policy, null, 2) + "\n")
     // Keep Omarchy's DND indicator in sync
     ensureStateDirAndWrite(omarchyQuietPath, JSON.stringify({ dnd: doNotDisturb }) + "\n")
+    syncShortcutsIfChanged()
   }
 
   function pruneThumbs() {
@@ -1037,6 +1070,9 @@ Item {
     function toggleMutePage(page: string): string {
       service.toggleMutedPage(Number(page))
       return JSON.stringify(service.policy.workspace.mutedPages)
+    }
+    function toggleMuteCurrentPage(): string {
+      return service.toggleMuteCurrentPage()
     }
     function setSwitcherBadges(on: string): string {
       var v = String(on || "").toLowerCase()
