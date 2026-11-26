@@ -23,9 +23,9 @@ test('policy migrates disabled and only persists allowed config fields', () => {
 test('flattening bounds structure and previews, and excludes credential headers', () => {
   const fields = engine.flattenPayload({headers:{Authorization:'hidden', cookie:'hidden', 'x-webhook-key':'hidden',
     'x-hub-signature-256':'hidden', 'X-Github-Event':'opened'}, body:{array:[false, 'a'.repeat(5000)]}})
-  assert.deepEqual(fields.map(f => f.path), ['headers.x-github-event','body.array.0','body.array.1'])
-  assert.equal(fields[1].value, false)
-  assert.equal(fields[2].preview.length, 120)
+  assert.deepEqual(fields.map(f => f.path), ['body.array.0','body.array.1','headers.x-github-event'])
+  assert.equal(fields[0].value, false)
+  assert.equal(fields[1].preview.length, 120)
   const deep = Array.from({length:10000}).reduce(node => ({node}), {})
   assert.ok(engine.flattenPayload({body:[deep, ...Array(5000).fill('v')]}).length < 512)
 })
