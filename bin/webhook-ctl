@@ -109,7 +109,8 @@ def pick_funnel_port(config, host, port, allowed):
 
     A port is free only when nothing is served on it at all, so an existing
     tailnet-only service is never replaced."""
-    mine = [p for p, _ in our_endpoints(config, host, port, exclusive=True) if p in allowed]
+    https = {int(p) for p, tcp in (config.get("TCP") or {}).items() if str(p).isdigit() and (tcp or {}).get("HTTPS")}
+    mine = [p for p, _ in our_endpoints(config, host, port, exclusive=True) if p in allowed and p in https]
     if mine:
         return mine[0]
     configs = [config, *((config.get("Foreground") or {}).values())]
@@ -133,7 +134,8 @@ def status(port=None):
     base = local
     funnel = False
     funnel_port = 0
-    endpoints = our_endpoints(config, host, port) if host else []
+    # Prefer an endpoint WatchOut has to itself over one shared with other paths.
+    endpoints = (our_endpoints(config, host, port, exclusive=True) or our_endpoints(config, host, port)) if host else []
     if endpoints:
         funnel_port, funnel = endpoints[0]
         base = public_url(host, funnel_port)
@@ -212,10 +214,11 @@ def funnel_start(port):
 def funnel_stop(port):
     if not shutil.which("tailscale"):
         return funnel_ok(port)
-    host = str((tailscale("status").get("Self") or {}).get("DNSName") or "").rstrip(".")
-    if not host:
+    status_read, ts = tailscale_json("status")
+    host = str((ts.get("Self") or {}).get("DNSName") or "").rstrip(".")
+    if status_read and not host:
         return funnel_ok(port)
-    readable, config = tailscale_json("serve", "status")
+    readable, config = tailscale_json("serve", "status") if status_read else (False, {})
     if not readable:
         return funnel_failure("status-unreadable", UNREADABLE, port=port)
     for https_port, funnel in our_endpoints(config, host, port):

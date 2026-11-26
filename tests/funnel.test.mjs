@@ -23,6 +23,8 @@ def load(name):
     with open(os.path.join(d, name)) as f:
         return json.load(f)
 if args == ["status"]:
+    if os.path.exists(os.path.join(d, "status-fail")):
+        sys.exit(1)
     print(json.dumps(load("status.json")))
 elif args == ["serve", "status"]:
     if os.path.exists(os.path.join(d, "serve-fail")):
@@ -232,4 +234,29 @@ test('no-free-port names the ports this tailnet allows', async t => {
   assert.equal(result.errorCode, 'no-free-port')
   assert.match(result.error, /\(443\)/)
   assert.doesNotMatch(result.error, /10000/)
+})
+
+test('funnel-stop does not report success when node status cannot be read', async t => {
+  const {dir, ctl, calls} = await setup(t, {serve: {TCP: {'10000': {HTTPS: true}}, Web: web(10000, 'http://127.0.0.1:8787'),
+    AllowFunnel: {[`${host}:10000`]: true}}})
+  await fs.writeFile(path.join(dir, 'status-fail'), '')
+  const result = ctl('funnel-stop', '--port', '8787')
+  assert.equal(result.ok, false)
+  assert.equal(result.errorCode, 'status-unreadable')
+  assert.deepEqual(await calls(), [])
+})
+
+test('funnel-start reports the dedicated port, not an older shared Funnel', async t => {
+  const shared = {TCP: {'10000': {HTTPS: true}}, AllowFunnel: {[`${host}:10000`]: true},
+    Web: {[`${host}:10000`]: {Handlers: {'/': {Proxy: 'http://127.0.0.1:8787'}, '/admin': {Proxy: 'http://127.0.0.1:9000'}}}}}
+  const {ctl} = await setup(t, {serve: shared})
+  const result = ctl('funnel-start', '--port', '8787')
+  assert.equal(result.funnelPort, 8443)
+  assert.equal(result.funnelUrl, `https://${host}:8443`)
+})
+
+test('funnel-start never reuses a plain HTTP serve port', async t => {
+  const {ctl, calls} = await setup(t, {serve: {TCP: {'10000': {HTTP: true}}, Web: web(10000, 'http://127.0.0.1:8787')}})
+  assert.equal(ctl('funnel-start', '--port', '8787').funnelPort, 8443)
+  assert.deepEqual(await calls(), [['funnel', '--bg', '--https=8443', 'http://127.0.0.1:8787']])
 })
