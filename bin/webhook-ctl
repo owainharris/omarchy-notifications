@@ -134,8 +134,9 @@ def status(port=None):
     base = local
     funnel = False
     funnel_port = 0
-    # Prefer an endpoint WatchOut has to itself over one shared with other paths.
-    endpoints = (our_endpoints(config, host, port, exclusive=True) or our_endpoints(config, host, port)) if host else []
+    # Any public Funnel first (so the UI never hides one), then endpoints WatchOut has to itself.
+    dedicated = set(our_endpoints(config, host, port, exclusive=True)) if host else set()
+    endpoints = sorted(our_endpoints(config, host, port) if host else [], key=lambda e: (not e[1], e not in dedicated))
     if endpoints:
         funnel_port, funnel = endpoints[0]
         base = public_url(host, funnel_port)

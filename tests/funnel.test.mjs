@@ -260,3 +260,13 @@ test('funnel-start never reuses a plain HTTP serve port', async t => {
   assert.equal(ctl('funnel-start', '--port', '8787').funnelPort, 8443)
   assert.deepEqual(await calls(), [['funnel', '--bg', '--https=8443', 'http://127.0.0.1:8787']])
 })
+
+test('status never hides an active Funnel behind a tailnet-only endpoint', async t => {
+  const serve = {TCP: {'10000': {HTTPS: true}, '8443': {HTTPS: true}}, AllowFunnel: {[`${host}:8443`]: true},
+    Web: {...web(10000, 'http://127.0.0.1:8787'),
+      [`${host}:8443`]: {Handlers: {'/': {Proxy: 'http://127.0.0.1:8787'}, '/admin': {Proxy: 'http://127.0.0.1:9000'}}}}}
+  const {ctl} = await setup(t, {serve})
+  const result = ctl('status')
+  assert.equal(result.funnelActive, true)
+  assert.equal(result.funnelUrl, `https://${host}:8443`)
+})
