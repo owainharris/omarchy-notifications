@@ -25,6 +25,9 @@ The user-editable order WatchOut uses when multiple active plugins override the 
 **Plugin UI contribution**  
 A card, button, panel, or settings field a plugin supplies for WatchOut to render.
 
+**Automatic approval access**  
+A per-plugin WatchOut setting allowing it to resolve a live approval through the WatchOut API.
+
 ## Relationships
 
 - Installing a **Plugin package** creates a **WatchOut plugin**.
@@ -33,6 +36,7 @@ A card, button, panel, or settings field a plugin supplies for WatchOut to rende
 - Active plugins may apply **Plugin overrides** by default. For example, an override can show a banner that a WatchOut Focus setting would otherwise silence.
 - For each overridable behavior, the first active plugin in **Plugin priority** that supplies a decision wins. New plugins start at the bottom.
 - In the first release, a **WatchOut plugin** extends the WatchOut interface through **Plugin UI contributions**, which WatchOut renders and tracks.
+- **Automatic approval access** starts off for every plugin. Enabling it for one plugin gives that plugin access to the approval API. Its desktop-account trust is unchanged.
 - Removing a **WatchOut plugin** deletes its installed package and private data and removes every **Tracked contribution** it owns.
 - WatchOut reports that changes made directly outside its API may remain after removal.
 
