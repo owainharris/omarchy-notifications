@@ -829,9 +829,11 @@ FloatingWindow {
   }
 
   // Webhooks › Advanced address: closed by default, open when a custom base
-  // URL is set, and the user's own open/close wins after that.
+  // URL is set or a search matches its fields; the user's own open/close wins.
   property var hookAdvancedChoice: null
-  readonly property bool hookAdvancedOpen: hookAdvancedChoice === null ? String(webhooksCfg.baseUrl || "").length > 0 : !!hookAdvancedChoice
+  readonly property string hookAdvancedSearch: "custom base url address funnel reset automatic check again"
+  readonly property bool hookAdvancedOpen: hookAdvancedChoice !== null ? !!hookAdvancedChoice
+    : (String(webhooksCfg.baseUrl || "").length > 0 || (searching && matchesSearch(hookAdvancedSearch)))
   readonly property string hookAddressSummary: {
     var custom = String(webhooksCfg.baseUrl || "").trim()
     if (!custom) return "Automatic · " + effectiveWebhookBaseUrl()
@@ -3229,9 +3231,9 @@ FloatingWindow {
               }
 
               Column {
-                // Searchable, and shown while a search matches it, so "base url" finds the field.
-                readonly property string searchText: "custom base url address funnel reset automatic check again"
-                visible: win.hookAdvancedOpen || (win.searching && win.matchesSearch(searchText))
+                // Searchable, so "base url" keeps the Connection section in results.
+                readonly property string searchText: win.hookAdvancedSearch
+                visible: win.hookAdvancedOpen
                 width: parent.width
                 spacing: Style.space(10)
                 bottomPadding: Style.space(16)
