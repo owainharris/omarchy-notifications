@@ -1211,6 +1211,13 @@ Panel {
         }
       }
 
+      PluginViews {
+        width: parent.width
+        visible: !root.settingsOpen && !root.focusedGroup
+        bridge: root.svc ? root.svc.plugins : null
+        ink: root.themeInk
+      }
+
       // --------------------------------------------------- Grouped Notification List
       Flickable {
         id: groupFlick

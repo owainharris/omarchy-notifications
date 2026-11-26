@@ -23,7 +23,7 @@
 
 <br />
 
-WatchOut replaces the shell's notification daemon from inside `omarchy-shell`. It adds no extra resident process and holds no idle memory of its own.
+WatchOut replaces the shell's notification daemon from inside `omarchy-shell`. Open **Settings → Plugins → Import plugin** to review and install a local JSON or ZIP package. A Python helper manages WatchOut plugins. Each enabled Lua plugin runs in its own process.
 
 ---
 
@@ -256,3 +256,7 @@ bin/omarchy-notify-sim test
 ```
 
 All three icon families (`bell`, `eye`, `radar`) are defined in `lib/Brand.js` and rendered to `assets/icons/watchout-{bell,eye,radar}-{normal,unread,ask,muted}.svg` (24px grid, 2px strokes, `currentColor` ink). `tests/brand.test.mjs` verifies that the generated SVGs never drift from `lib/Brand.js`.
+
+### Write a WatchOut plugin
+
+Start with [Quiet Player or Build Desk](examples/plugins/README.md) for a working rule, Lua subscriptions, host-rendered controls and a global shortcut.

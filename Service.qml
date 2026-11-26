@@ -81,10 +81,30 @@ Item {
     if (s === "focus" || s === "workspaces" || s === "profiles") return "focus"
     if (s === "apps" || s === "rules") return "apps"
     if (s === "webhooks" || s === "webhook" || s === "hooks") return "webhooks"
+    if (s === "plugins") return "plugins"
     if (s === "actions") return "actions"
     if (s === "appearance" || s === "design" || s === "layout") return "appearance"
     if (s === "shortcuts" || s === "keys") return "shortcuts"
     return "general"
+  }
+
+  readonly property alias plugins: pluginBridge
+  PluginBridge { id: pluginBridge; service: service.rootService }
+
+  function pluginAppKey(entry) { return Policy.normalizeAppKey(entry.desktopEntry,entry.app) }
+  function pluginPost(owner,instance,model) {
+    var now = Date.now()
+    var entry = {key:"n-" + (++keySeed) + "-" + now, pluginOwner:owner, pluginInstance:instance, origin:"plugin",
+      source:"desktop", app:owner, summary:String(model.summary).slice(0,180), body:String(model.body || "").slice(0,800),
+      urgency:1, ts:now, actions:[], codes:[], live:false, revision:1}
+    publishEntry(entry,entries.slice(),false,now)
+    return entry.key
+  }
+  function pluginResolve(key,revision,choice) {
+    var entry = entries.find(e => e.key === key && e.live && e.revision === revision)
+    if (!entry || !Policy.isCursorApproval(entry) || entry.pluginAnswered || ["approve","decline"].indexOf(choice) < 0 ||
+        !entry.actions.some(a => a.id === choice)) return false
+    return invokeAction(key,choice)
   }
 
   function openSettings(tab) {
@@ -839,6 +859,7 @@ Item {
         loaded = loaded.slice(0, service.maxItems)
       }
       service.entries = loaded
+      pluginBridge.cleanEntries()
       service.pruneThumbs()
     }
   }
@@ -1246,6 +1267,7 @@ Item {
     })
 
     // Check in-place coalescing or replacement
+    entry.pluginDecision = pluginBridge.decide(entry,appKey)
     var replacedIndex = -1
     var nextEntries = entries.slice()
     for (var i = 0; i < nextEntries.length; i++) {
@@ -1291,18 +1313,24 @@ Item {
     entries = nextEntries
     if (!entry.transient) saveHistory()
 
-    if (!isCoalescedUpdate) automaticActions(entry)
+    if (!isCoalescedUpdate && !entry.pluginOwner) automaticActions(entry)
 
     // Evaluate delivery policy
     var decision = Policy.evaluateDelivery(entry, policy, now, soundEnabled, service.currentPage)
+    var overrides = entry.pluginDecision || pluginBridge.decide(entry,pluginAppKey(entry))
+    if (overrides.banner !== undefined) decision.showBanner = overrides.banner
+    if (overrides.sound !== undefined) decision.playSound = overrides.sound
     if (decision.showBanner) {
       var isAsk = entry.hasInlineReply || entry.actions.length > 0 || entry.urgency === 2
       var timeoutMs = Policy.bannerTimeoutMs({ isMedia: entry.isMedia, isAsk: isAsk, durationMs: bannerDurationMs, keepUntilActed: keepBannersUntilActed })
       showBanner(entry.key, timeoutMs > 0 ? (now + timeoutMs) : 0)
     }
-    if (!entry.quiet && decision.playSound && !isCoalescedUpdate) {
+    if ((!entry.quiet || overrides.sound === true) && decision.playSound && !isCoalescedUpdate) {
       playSound(entry.urgency, Policy.normalizeAppKey(entry.desktopEntry,entry.app))
     }
+    if (!entry.pluginOwner) pluginBridge.event(entry,isCoalescedUpdate,Object.assign({},decision,{
+      coalesce:overrides.coalesce || "", owners:overrides.owners || {}, playSound:decision.playSound && !isCoalescedUpdate && (!entry.quiet || overrides.sound === true)
+    }))
   }
 
   function defaultSnoozeMinutes() {
@@ -1400,8 +1428,13 @@ Item {
     for (var i = 0; i < raw.length; i++) {
       if (String(raw[i].identifier || "") === String(actionId)) {
         try {
+          var approval = actionId === "approve" || actionId === "decline"
+          var entry = approval ? entryByKey(key) : null
+          if (entry && !Policy.isCursorApproval(entry)) entry = null
+          if (entry && entry.pluginAnswered) return false
+          if (entry) entry.pluginAnswered = true
           raw[i].invoke()
-        } catch (e) {}
+        } catch (e) { if (entry) entry.pluginAnswered = false; return false }
         if (!ref.resident) {
           dismissBanner(key)
           markClosed(key)
@@ -1632,6 +1665,10 @@ Item {
     function muteGlobal(mode: string, duration: string): string {
       var m = String(mode || "both").toLowerCase()
       service.setGlobalMute(m === "banners" || m === "both", m === "sound" || m === "both", duration || "forever")
+      return "ok"
+    }
+    function pluginCommand(owner: string, command: string): string {
+      pluginBridge.manage("command",owner,{command:command})
       return "ok"
     }
     function toggleProfile(profileId: string): string {

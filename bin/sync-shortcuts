@@ -4,6 +4,7 @@ sync-shortcuts: generates ~/.config/hypr/kudos-notifications-shortcuts.lua
 from ~/.local/state/kudos-notifications/policy.json and reloads Hyprland.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -76,8 +77,46 @@ def build_lua(policy):
             cmd = f"omarchy-shell notifications toggleProfile {pid}"
             lines.append(f"o.bind({lua_str(combo)}, {lua_str(desc)}, {lua_str(cmd)})")
 
+    for row in policy.get("watchoutPluginRows", []):
+        if not row["enabled"] or row["error"]:
+            continue
+        owner = row["manifest"]["id"]
+        for binding in row["bindings"].values():
+            combo, command = clean_combo(binding["combo"]), binding["command"]
+            if combo and SAFE_ID.fullmatch(owner) and SAFE_ID.fullmatch(command):
+                if any(line.startswith(f"o.bind({lua_str(combo)},") for line in lines):
+                    raise ValueError(f"Shortcut already bound: {combo}")
+                lines.append(f'o.bind({lua_str(combo)}, {lua_str("WatchOut plugin: " + owner + ": " + command)}, '
+                             f'{lua_str("omarchy-shell notifications pluginCommand " + owner + " " + command)})')
     lines.append("")
     return "\n".join(lines)
+
+
+def verify_bindings(rows):
+    active = [row for row in rows if row["enabled"] and not row["error"] and row["bindings"]]
+    expected = set()
+    result = subprocess.run(["hyprctl", "-j", "binds"], capture_output=True, text=True, timeout=4, check=True)
+    live = json.loads(result.stdout)
+    for row in active:
+        for binding in row["bindings"].values():
+            parts = clean_combo(binding["combo"]).split(" + ")
+            mask = 0
+            for modifier in parts[:-1]:
+                mask |= {"SUPER":64, "ALT":8, "SHIFT":1, "CTRL":4, "CONTROL":4}[modifier]
+            matches = [item for item in live if not item.get("submap") and item["modmask"] == mask
+                       and item["key"].upper() == parts[-1].upper()]
+            label = "WatchOut plugin: " + row["manifest"]["id"] + ": " + binding["command"]
+            expected.add((label, mask, parts[-1].upper(), ""))
+            if not matches:
+                raise ValueError("Shortcut missing. Load hypr.kudos-notifications-shortcuts from your Hyprland bindings.lua.")
+            if len(matches) != 1 or matches[0]["description"] != label:
+                raise ValueError("Shortcut collision: " + binding["combo"])
+
+    for item in live:
+        if str(item.get("description", "")).startswith("WatchOut plugin: "):
+            identity = (item.get("description"), item.get("modmask"), item.get("key", "").upper(), item.get("submap") or "")
+            if identity not in expected:
+                raise ValueError("Waiting for removed plugin shortcut: " + str(identity[0]))
 
 
 def main():
@@ -87,6 +126,12 @@ def main():
     except Exception:
         policy = {}
 
+    registry = os.path.join(STATE_HOME, "watchout", "plugins.json")
+    if os.path.exists(registry):
+        with open(registry, encoding="utf-8") as source:
+            policy["watchoutPluginRows"] = json.load(source)
+    else:
+        policy.pop("watchoutPluginRows", None)
     lua_src = build_lua(policy)
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
 
@@ -104,6 +149,18 @@ def main():
             f.write(lua_src)
         os.replace(tmp, OUT_PATH)
 
+    if "--required" in sys.argv:
+        subprocess.run(["hyprctl", "reload"], check=True, capture_output=True, timeout=4)
+        # The compositor applies reloads on its event loop.
+        import time
+        for attempt in range(10):
+            try:
+                verify_bindings(policy.get("watchoutPluginRows", []))
+                return
+            except ValueError:
+                if attempt == 9:
+                    raise
+                time.sleep(.05)
     if "--no-reload" not in sys.argv:
         try:
             subprocess.run(["hyprctl", "reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
@@ -112,4 +169,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
+        with open(OUT_PATH + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))
