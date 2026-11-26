@@ -1,9 +1,9 @@
 {
   "action.openImage": "Open",
   "settings.mediaThumbnails": "Show media thumbnails",
-  "title": "Notifications",
+  "title": "WatchOut",
   "empty.title": "All clear",
-  "empty.subtitle": "Notifications and interactive prompts appear here.",
+  "empty.subtitle": "Notifications, webhooks and interactive prompts appear here.",
   "empty.filtered": "No notifications match your search.",
   "section.pending": "Needs response",
   "section.today": "Today",
@@ -65,14 +65,29 @@
   "focus.apps": "App overrides",
   "focus.app.coalesce": "Merge repeated updates",
   "focus.reset": "Resume all alerts",
-  "bar.tooltip.idle": "Notifications",
+  "bar.tooltip.idle": "WatchOut · no new notifications",
   "bar.tooltip.unread": {
     "one": "%1 unread notification",
     "other": "%1 unread notifications"
   },
-  "bar.tooltip.muted": "Notifications muted",
+  "bar.tooltip.muted": "WatchOut · muted",
   "time.now": "now",
   "time.min": "%1m ago",
   "time.hour": "%1h ago",
-  "time.yesterday": "Yesterday"
+  "time.yesterday": "Yesterday",
+  "tagline": "Beyond notifications.",
+  "bar.tooltip.asks": {
+    "one": "%1 prompt needs your response",
+    "other": "%1 prompts need your response"
+  },
+  "source.webhook": "Webhook",
+  "action.more": "More actions",
+  "action.copy": "Copy",
+  "action.snooze": "Snooze",
+  "action.mute": "Mute",
+  "action.hide": "Hide",
+  "action.close": "Close",
+  "action.open": "Open",
+  "action.sendToAi": "Send to AI",
+  "action.diagnose": "Diagnose with AI"
 }

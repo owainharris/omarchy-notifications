@@ -12,10 +12,19 @@ Protocol (Cursor beforeShellExecution / beforeMCPExecution):
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
-NOTIFY_BIN = os.path.expanduser("~/.local/bin/omarchy-notify")
+def find_notify_bin():
+    """The omarchy-notify beside this hook (symlinked or not), else one on PATH."""
+    sibling = os.path.join(os.path.dirname(os.path.realpath(__file__)), "omarchy-notify")
+    if os.path.exists(sibling):
+        return sibling
+    return shutil.which("omarchy-notify") or os.path.expanduser("~/.local/bin/omarchy-notify")
+
+
+NOTIFY_BIN = find_notify_bin()
 
 
 def is_cursor_focused():

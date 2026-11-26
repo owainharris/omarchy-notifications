@@ -116,10 +116,10 @@ Item {
   }
 
   function sendTestAlert() {
+    // The bundled CLI, so the test works without libnotify's notify-send.
     Quickshell.execDetached([
-      "notify-send",
-      "-a", "Notifications",
-      "-u", "normal",
+      decodeURIComponent(Qt.resolvedUrl("bin/omarchy-notify").toString().replace(/^file:\/\//, "")),
+      "send", "--app=WatchOut", "--urgency=normal", "--",
       "Test alert",
       "Popups, sound, workspace badges, and theme preview are active."
     ])
@@ -975,6 +975,7 @@ Item {
     appKey = Policy.normalizeAppKey(entry.desktopEntry, entry.app)
     if (!entry.sourcePage) entry.sourcePage = resolveAppPage(entry.desktopEntry, entry.app)
     entry.category = String(hints.category || "")
+    entry.source = Policy.entrySource(entry)
     entry.mediaHint = !!hints["omarchy-media"]
     entry.isMedia = Policy.classifyMedia(entry)
     entry.quiet = entry.isMedia
@@ -1428,6 +1429,13 @@ Item {
     function open(tab: string): string {
       service.openSettings(tab)
       return "ok"
+    }
+    // Scriptable Funnel control: omarchy-shell kudos.notifications.settings startFunnel
+    function startFunnel(): string { service.startFunnel(); return "started" }
+    function stopFunnel(): string { service.stopFunnel(); return "stopping" }
+    function webhookState(): string {
+      return JSON.stringify({ status: service.webhookStatus, baseUrl: service.policy.webhooks.baseUrl,
+                              funnelBusy: service.funnelBusy, funnelError: service.funnelError })
     }
     function close(): string {
       service.closeSettings()
