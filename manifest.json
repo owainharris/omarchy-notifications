@@ -1,10 +1,40 @@
 {
   "schemaVersion": 1,
   "id": "kudos.notifications",
-  "name": "Notifications",
-  "version": "1.0.0",
+  "name": "WatchOut",
+  "version": "1.1.0",
   "author": "kudos",
-  "description": "macOS and Herald inspired notification daemon and center with grouped stacks, inline actions, text push replies, per-app and timed mutes, Focus allowlists, and scheduled profiles",
+  "description": "An extensible notification center for Omarchy that turns incoming events into actions, from clipboard and AI handoffs to webhooks and custom scripts.",
+  "tagline": "Beyond notifications.",
+  "categories": [
+    "Notifications",
+    "Productivity",
+    "Automation"
+  ],
+  "keywords": [
+    "notifications",
+    "notification center",
+    "do not disturb",
+    "focus",
+    "webhooks",
+    "tailscale",
+    "approvals",
+    "ai"
+  ],
+  "homepage": "https://github.com/owainharris/omarchy-notifications",
+  "repository": "https://github.com/owainharris/omarchy-notifications.git",
+  "compatibility": {
+    "pluginId": "kudos.notifications",
+    "ipcTargets": [
+      "notifications",
+      "kudos.notifications",
+      "kudos.notifications.drawer",
+      "kudos.notifications.settings"
+    ],
+    "stateDir": "$XDG_STATE_HOME/kudos-notifications",
+    "cli": "omarchy-notify",
+    "note": "WatchOut keeps the original plugin id, IPC targets, state folder and CLI so existing installs, scripts and keybindings keep working."
+  },
   "kinds": [
     "service",
     "bar-widget"
@@ -15,8 +45,8 @@
     "barWidget": "Panel.qml"
   },
   "barWidget": {
-    "displayName": "Notifications",
-    "description": "Grouped notifications, inline approvals, text push replies, mute controls, and Focus schedules",
+    "displayName": "WatchOut",
+    "description": "Beyond notifications. Grouped notifications, inline approvals and replies, Focus schedules, and webhooks.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",
@@ -44,7 +74,7 @@
           "None"
         ],
         "defaultValue": "Count",
-        "description": "How the bar bell shows unread notifications."
+        "description": "How the WatchOut bar icon shows unread notifications. Dot and Highlight add a dot in the theme accent; Count also shows the number."
       },
       {
         "key": "soundEnabled",
@@ -105,7 +135,7 @@
         "max": 600,
         "step": 20,
         "defaultValue": 420,
-        "description": "Width of the notification center in shell spacing units."
+        "description": "Width of the WatchOut drawer in shell spacing units."
       },
       {
         "key": "listHeight",

@@ -116,10 +116,10 @@ Item {
   }
 
   function sendTestAlert() {
+    // The bundled CLI, so the test works without libnotify's notify-send.
     Quickshell.execDetached([
-      "notify-send",
-      "-a", "Notifications",
-      "-u", "normal",
+      decodeURIComponent(Qt.resolvedUrl("bin/omarchy-notify").toString().replace(/^file:\/\//, "")),
+      "send", "--app=WatchOut", "--urgency=normal", "--",
       "Test alert",
       "Popups, sound, workspace badges, and theme preview are active."
     ])
@@ -225,6 +225,50 @@ Item {
     policy = next
     savePolicy()
     return true
+  }
+  // Tailscale Funnel: publish the loopback listener on a free Funnel port, or take it down.
+  property bool funnelBusy: false
+  property string funnelError: ""
+  property string funnelActionUrl: ""
+  function applyFunnelResult(result, fallback) {
+    funnelBusy = false
+    if (result && result.port !== undefined) webhookStatus = result
+    if (result && result.ok) {
+      funnelError = ""
+      funnelActionUrl = ""
+      return true
+    }
+    funnelError = result && result.error ? String(result.error).slice(0, 400) : fallback
+    var action = result ? String(result.actionUrl || "") : ""
+    funnelActionUrl = /^https:\/\/login\.tailscale\.com\/[\w\/?=&%.-]*$/.test(action) ? action : ""
+    return false
+  }
+  function startFunnel() {
+    if (funnelBusy) return
+    funnelBusy = true
+    funnelError = ""
+    funnelActionUrl = ""
+    webhookCommand(["funnel-start"], undefined, function(ok, result) {
+      if (service.applyFunnelResult(ok ? result : null, "Couldn't start Tailscale Funnel. Check that Tailscale is running, then try again.")
+          && result.funnelUrl)
+        service.setWebhookBaseUrl(String(result.funnelUrl))
+    })
+  }
+  function stopFunnel() {
+    if (funnelBusy) return
+    var previous = String(webhookStatus.funnelUrl || "")
+    funnelBusy = true
+    funnelError = ""
+    funnelActionUrl = ""
+    webhookCommand(["funnel-stop"], undefined, function(ok, result) {
+      if (service.applyFunnelResult(ok ? result : null, "Couldn't stop Tailscale Funnel. Try again, or run  tailscale funnel status  in a terminal.")
+          && previous && String(policy.webhooks.baseUrl || "") === previous)
+        service.setWebhookBaseUrl("")
+    })
+  }
+  function openExternal(url) {
+    var text = String(url || "")
+    if (/^https:\/\/[^\s'"\\]+$/.test(text)) Quickshell.execDetached(["xdg-open", text])
   }
   function readWebhookSampleAsync(id, cb) {
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(id || ""))) { if (cb) cb(null); return }
@@ -787,9 +831,44 @@ Item {
     lastSeen = Date.now()
   }
 
+  // Optional desktop tools. Features that need one degrade or hide when it is missing.
+  property var tools: ({})
+  property bool toolsProbed: false
+  function hasTool(name) { return !!tools[name] }
+  Process {
+    id: toolProbe
+    running: true
+    command: ["sh", "-c", "for t in wl-copy hyprpicker tailscale omarchy-agent-prompt; do command -v \"$t\" >/dev/null 2>&1 && echo \"$t\"; done"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var found = {}
+        String(text || "").split("\n").forEach(function(name) { if (name) found[name] = true })
+        service.tools = found
+        service.toolsProbed = true
+      }
+    }
+  }
+
+  // Installed browser web app launchers ({id, name, icon, exec}), read only for
+  // notifications from a site that has one (Teams, Outlook).
+  function installedWebApps(host) {
+    if (!Policy.webAppFamily(host)) return []
+    var out = []
+    var list = DesktopEntries.applications ? DesktopEntries.applications.values : []
+    for (var i = 0; i < list.length; i++) {
+      var de = list[i]
+      if (!de || !Policy.isWebAppDesktopId(de.id)) continue
+      var exec = de.execString !== undefined ? String(de.execString || "")
+        : (de.command && de.command.length !== undefined ? Array.from(de.command).join(" ") : "")
+      out.push({ id: String(de.id), name: String(de.name || ""), icon: String(de.icon || ""), exec: exec })
+    }
+    return out
+  }
+
   function copyText(value) {
     if (!value) return
-    Quickshell.execDetached(["wl-copy", "--", String(value)])
+    if (!toolsProbed || hasTool("wl-copy")) Quickshell.execDetached(["wl-copy", "--", String(value)])
+    else Quickshell.clipboardText = String(value)
   }
 
   function playSound(urgency, appKey) {
@@ -892,10 +971,11 @@ Item {
 
     var img = Policy.classifyImage(String(notification.image || ""))
     entry.sourceHost = Policy.sourceHost(String(notification.body || ""))
-    entry = Policy.resolveWebAppIdentity(entry, Quickshell.env("HOME"))
+    entry = Policy.resolveWebAppIdentity(entry, installedWebApps(entry.sourceHost))
     appKey = Policy.normalizeAppKey(entry.desktopEntry, entry.app)
     if (!entry.sourcePage) entry.sourcePage = resolveAppPage(entry.desktopEntry, entry.app)
     entry.category = String(hints.category || "")
+    entry.source = Policy.entrySource(entry)
     entry.mediaHint = !!hints["omarchy-media"]
     entry.isMedia = Policy.classifyMedia(entry)
     entry.quiet = entry.isMedia
@@ -1103,7 +1183,7 @@ Item {
       }
     }
     var de = String(entry.desktopEntry || "").trim()
-    var pwaMatch = /^(?:msedge|chrome)-([a-z0-9]+)-Default$/i.exec(de)
+    var pwaMatch = Policy.isWebAppDesktopId(de) ? /^[a-z]+-([a-p]{32})-/i.exec(de) : null
     if (pwaMatch) {
       Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "class:(?i)crx__" + pwaMatch[1]])
       return
@@ -1349,6 +1429,13 @@ Item {
     function open(tab: string): string {
       service.openSettings(tab)
       return "ok"
+    }
+    // Scriptable Funnel control: omarchy-shell kudos.notifications.settings startFunnel
+    function startFunnel(): string { service.startFunnel(); return "started" }
+    function stopFunnel(): string { service.stopFunnel(); return "stopping" }
+    function webhookState(): string {
+      return JSON.stringify({ status: service.webhookStatus, baseUrl: service.policy.webhooks.baseUrl,
+                              funnelBusy: service.funnelBusy, funnelError: service.funnelError })
     }
     function close(): string {
       service.closeSettings()

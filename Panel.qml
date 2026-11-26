@@ -7,9 +7,10 @@ import qs.Ui
 
 import "lib/Policy.js" as Policy
 import "lib/Store.js" as Store
+import "lib/Brand.js" as Brand
 import "components"
 
-// Bar Bell Widget + macOS-style Notification Center Panel.
+// WatchOut bar icon + notification center drawer.
 Panel {
   id: root
   readonly property color themeInk: svc ? svc.ink : Commons.Color.popups.text
@@ -315,23 +316,35 @@ Panel {
   implicitHeight: bellBtn.implicitHeight
 
   // ------------------------------------------------------------- Bar Widget Button
+  // The WatchOut mark (lib/Brand.js) drawn as an SVG in the bar's own colours:
+  // neutral ink at rest, theme accent + dot when unread, accent + ring while a
+  // prompt waits, dimmed with a slash when muted. Never the urgent red.
+  readonly property string barIconState: Brand.iconState({
+    muted: root.muted,
+    pendingAsks: root.pendingAsks,
+    unread: root.badge === "None" ? 0 : root.unread
+  })
+  readonly property var barIconColors: Brand.barIconColors({
+    ink: String(bellBtn.foreground),
+    background: root.bar && root.bar.background && root.bar.background.a >= 0.5 ? String(root.bar.background) : "",
+    accent: String(root.svc ? root.svc.accentInk : Commons.Color.accent)
+  })
+  readonly property bool showCount: root.badge === "Count" && root.unread > 0 && !root.muted
+  readonly property int barIconPx: Math.max(16, Style.bar.iconCanvas + 4)
+
   WidgetButton {
     id: bellBtn
     anchors.fill: parent
     bar: root.bar
-    active: (root.badge === "Highlight" && root.unread > 0) || root.pendingAsks > 0
-    text: {
-      var glyph = root.muted ? "\u{f009b}" : "\u{f009a}" // md-bell-off-outline / md-bell-outline
-      if (root.badge === "Count" && root.unread > 0) {
-        return glyph + " " + Commons.I18n.formatNumber(root.unread)
-      }
-      if (root.badge === "Dot" && root.unread > 0) {
-        return glyph + " ·"
-      }
-      return glyph
-    }
+    text: " "
+    labelVisible: false
+    hasVisualContent: true
+    useActiveColor: false
+    fixedWidth: vertical ? -1 : barMark.implicitWidth + Style.spaceReal(horizontalMargin) * (root.showCount ? 2 : 1.4)
+    fixedHeight: vertical ? barMark.implicitHeight + Style.spaceReal(verticalPadding) * 2 : -1
     tooltipText: {
       if (root.muted) return strings.t("bar.tooltip.muted")
+      if (root.pendingAsks > 0) return strings.tn("bar.tooltip.asks", root.pendingAsks).arg(Commons.I18n.formatNumber(root.pendingAsks))
       if (root.unread > 0) return strings.tn("bar.tooltip.unread", root.unread).arg(Commons.I18n.formatNumber(root.unread))
       return strings.t("bar.tooltip.idle")
     }
@@ -340,6 +353,36 @@ Panel {
         if (root.svc) root.svc.setDoNotDisturb(!root.muted)
       } else {
         root.toggle()
+      }
+    }
+
+    Row {
+      id: barMark
+      anchors.centerIn: parent
+      spacing: Style.space(3)
+      scale: bellBtn.pressScale
+      Image {
+        id: barIcon
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.barIconPx
+        height: width
+        sourceSize.width: width
+        sourceSize.height: height
+        smooth: true
+        opacity: root.barIconState === "muted" ? 0.62 : 1
+        source: Brand.iconDataUrl(root.barIconState, root.barIconColors)
+        Accessible.role: Accessible.Graphic
+        Accessible.name: bellBtn.tooltipText
+      }
+      Text {
+        visible: root.showCount
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: Commons.I18n.formatNumber(root.unread)
+        color: root.barIconColors.accent
+        font.family: bellBtn.fontFamily
+        font.pixelSize: bellBtn.fontSize
+        font.weight: Font.DemiBold
       }
     }
   }

@@ -108,7 +108,7 @@ test('standalone HTTP listener authenticates, captures once, filters and dispatc
   assert.deepEqual(await (await post(JSON.stringify({title:'<b>Built</b>',url:'https://example.com/release'}))).json(),{delivered:true})
   const args = JSON.parse(await fs.readFile(path.join(dir,'argv')))
   assert.deepEqual(args.slice(-3),['--','Built','push'])
-  for (const arg of ['--open-url=https://example.com/release','--page=3','--urgency=critical']) assert.ok(args.includes(arg))
+  for (const arg of ['--open-url=https://example.com/release','--page=3','--urgency=critical','--category=x-watchout.webhook']) assert.ok(args.includes(arg))
   assert.equal(JSON.parse(await fs.readFile(path.join(state,'webhook-stats.json'))).demo.deliveryCount,1)
   for (let i=0;i<20;i++) await post('{}')
   assert.equal((await post('{}')).status,429)

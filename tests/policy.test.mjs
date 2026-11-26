@@ -222,6 +222,29 @@ test("helper copies and launches with the exact prompt as one argument", async (
   }
 })
 
+test("helper degrades without omarchy-agent-prompt: copies and explains in a notification", async () => {
+  const {tmpdir} = await import("node:os")
+  const {spawnSync, execFileSync} = await import("node:child_process")
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "notification-agent-missing-"))
+  try {
+    const bin = path.join(dir, "bin")
+    fs.mkdirSync(bin)
+    fs.copyFileSync(path.join(__dirname, "../bin/send-to-agent"), path.join(bin, "send-to-agent"))
+    fs.chmodSync(path.join(bin, "send-to-agent"), 0o700)
+    fs.writeFileSync(path.join(bin, "omarchy-notify"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE/notify"', {mode:0o700})
+    fs.writeFileSync(path.join(bin, "wl-copy"), '#!/bin/sh\n/bin/cat > "$CAPTURE/copy"', {mode:0o700})
+    fs.symlinkSync(execFileSync("python3", ["-c", "import sys; print(sys.executable)"], {encoding: "utf8"}).trim(), path.join(bin, "python3"))
+    const result = spawnSync(path.join(bin, "send-to-agent"), ["--send", "hello"], {env: {HOME: dir, PATH: bin, CAPTURE: dir}})
+    assert.equal(result.status, 0, String(result.stderr))
+    assert.equal(fs.readFileSync(path.join(dir, "copy"), "utf8"), "hello")
+    assert.match(fs.readFileSync(path.join(dir, "notify"), "utf8"), /copied to the clipboard/)
+    const skills = spawnSync(path.join(bin, "send-to-agent"), ["--skills"], {env: {HOME: dir, PATH: bin, OMARCHY_PATH: dir}})
+    assert.deepEqual(JSON.parse(skills.stdout), [])
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true})
+  }
+})
+
 test("banner timeout honors duration, keep-until-acted, asks and media", () => {
   const t = (o) => Policy.bannerTimeoutMs(o)
   assert.equal(t({ durationMs: 7000 }), 7000)
@@ -358,28 +381,58 @@ test("scheduled profile mutedPages targets only selected workspaces when non-emp
   assert.equal(p1.playSound, true)
 })
 
-test("resolveWebAppIdentity maps Teams and Outlook Edge PWAs to real app name and icon", () => {
+test("resolveWebAppIdentity discovers installed Teams and Outlook web apps instead of hardcoded ids", () => {
+  const installed = [
+    { id: "chrome-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-Default", name: "YouTube", icon: "yt", exec: "chrome --app-url=https://youtube.com" },
+    { id: "msedge-ompifgpmddkgmclendfeacglnodjjndh-Default.desktop", name: "Microsoft Teams (PWA)", icon: "teams-icon",
+      exec: "microsoft-edge --app-id=ompifgpmddkgmclendfeacglnodjjndh --app-url=https://teams.cloud.microsoft/?clientType=pwa" },
+    { id: "chrome-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-Profile_1", name: "Outlook", icon: "outlook-icon", exec: "chrome --app-id=x" },
+    { id: "teams-for-linux", name: "Teams for Linux", icon: "teams-for-linux", exec: "teams-for-linux" }
+  ]
   const teams = Policy.resolveWebAppIdentity({
-    app: "Microsoft Edge",
-    desktopEntry: "microsoft-edge",
-    icon: "microsoft-edge",
-    sourceHost: "teams.cloud.microsoft",
-    body: "teams.cloud.microsoft\n\nAlex: Are we still on for 3pm?"
-  }, "/home/kudos")
+    app: "Microsoft Edge", desktopEntry: "microsoft-edge", icon: "microsoft-edge",
+    sourceHost: "teams.cloud.microsoft", body: "teams.cloud.microsoft\n\nAlex: Are we still on for 3pm?"
+  }, installed)
   assert.equal(teams.app, "Microsoft Teams")
   assert.equal(teams.desktopEntry, "msedge-ompifgpmddkgmclendfeacglnodjjndh-Default")
+  assert.equal(teams.icon, "teams-icon")
   assert.equal(teams.body, "Alex: Are we still on for 3pm?")
 
+  // Matched by name when the launcher's command does not name the site; any browser profile works.
   const outlook = Policy.resolveWebAppIdentity({
-    app: "Microsoft Edge",
-    desktopEntry: "microsoft-edge",
-    icon: "microsoft-edge",
-    sourceHost: "outlook.office.com",
-    body: "outlook.office.com\n\nQ4 Roadmap Review"
-  }, "/home/kudos")
+    app: "Google Chrome", desktopEntry: "google-chrome", icon: "google-chrome",
+    sourceHost: "outlook.office.com", body: "outlook.office.com\n\nQ4 Roadmap Review"
+  }, installed)
   assert.equal(outlook.app, "Outlook")
-  assert.equal(outlook.desktopEntry, "msedge-faolnafnngnfdaknnbpnkhgohbobgegn-Default")
+  assert.equal(outlook.desktopEntry, "chrome-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-Profile_1")
   assert.equal(outlook.body, "Q4 Roadmap Review")
+})
+
+test("resolveWebAppIdentity degrades cleanly when no web app launcher is installed", () => {
+  const entry = { app: "Microsoft Edge", desktopEntry: "microsoft-edge", icon: "microsoft-edge",
+    sourceHost: "teams.microsoft.com", body: "teams.microsoft.com\n\nHi" }
+  for (const apps of [[], undefined, "/home/someone"]) {
+    const out = Policy.resolveWebAppIdentity(entry, apps)
+    assert.equal(out.app, "Microsoft Teams")
+    assert.equal(out.desktopEntry, "")
+    assert.equal(out.icon, "microsoft-edge")
+    assert.equal(Policy.normalizeAppKey(out.desktopEntry, out.app), Policy.normalizeAppKey("", "Microsoft Teams"))
+  }
+  assert.equal(Policy.resolveWebAppIdentity({ app: "Edge", sourceHost: "example.com" }, []).app, "Edge")
+  assert.equal(Policy.isWebAppDesktopId("brave-cdeocklmbgeggkimdkjdmimdefecaobj-Work.desktop"), true)
+  assert.equal(Policy.isWebAppDesktopId("microsoft-edge"), false)
+})
+
+test("policy sources contain no machine-specific home paths", () => {
+  const files = ["lib/Policy.js", "Service.qml", "Panel.qml", "components/SettingsWindow.qml",
+    "components/NotificationCard.qml", "bin/webhook-ctl", "bin/send-to-agent", "bin/sync-shortcuts", "bin/omarchy-notify",
+    "bin/cursor-approve-hook", "bin/kudos-notify-webhook", "manifest.json", "README.md"]
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(__dirname, "..", file), "utf8")
+    assert.doesNotMatch(text, /\/home\/[a-z]/, file)
+    assert.doesNotMatch(text, /(?:msedge|chrome)-[a-p]{32}/, file)
+    assert.doesNotMatch(text, /"\/usr\/bin\/hyprpicker"/, file)
+  }
 })
 
 test("shortcuts normalize safely, default to non-conflicting combos, and persist per profile", () => {

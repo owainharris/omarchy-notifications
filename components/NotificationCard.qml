@@ -37,7 +37,7 @@ Item {
 
   property bool composing: false
   readonly property string entryIdentity: String(entry.key || "") + "/" + String(entry.revision || 0)
-  onEntryIdentityChanged: { composing = false; snoozing = false }
+  onEntryIdentityChanged: { composing = false; snoozing = false; overflowOpen = false }
   readonly property string agentHelper: decodeURIComponent(Qt.resolvedUrl("../bin/send-to-agent").toString().replace(/^file:\/\//, ""))
   property var skills: []
   Process {
@@ -93,7 +93,12 @@ Item {
   // Floating mode: no drawer box behind the card, so it carries its own elevation.
   readonly property bool floating: !isBanner && !!service && service.showDrawerBackground === false
   readonly property color tileInk: isCritical ? themeDangerInk : themeAccentInk
-  readonly property bool hot: cardHover.hovered || snoozing
+  readonly property bool hot: cardHover.hovered || snoozing || overflowOpen
+  // An approval or reply is waiting: keep those buttons alone on the row.
+  readonly property bool awaitingDecision: isLive && (hasInlineReply || (entry.actions && entry.actions.length > 1))
+  readonly property string sourceKind: Policy.entrySource(entry)
+  // Copy, Snooze, Mute, Hide and Close live behind "…".
+  property bool overflowOpen: false
 
   // Card motion (hover fades) follows the drawer's Open animation setting.
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
@@ -282,7 +287,9 @@ Item {
       ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic }
     }
 
-    HoverHandler { id: cardHover }
+    HoverHandler {
+      id: cardHover
+    }
 
     // Urgent rail
     Rectangle {
@@ -331,9 +338,10 @@ Item {
       width: Style.space(32)
       height: width
       radius: Style.space(9)
-      color: Util.alpha(root.tileInk, 0.15)
+      // Neutral tile; only critical notifications tint it.
+      color: root.isCritical ? Util.alpha(root.themeDangerInk, 0.15) : Util.alpha(root.textPrimary, 0.06)
       border.width: 1
-      border.color: Util.alpha(root.tileInk, 0.22)
+      border.color: root.isCritical ? Util.alpha(root.themeDangerInk, 0.3) : Util.alpha(root.textPrimary, 0.10)
       clip: true
 
       Image {
@@ -354,7 +362,7 @@ Item {
         visible: appImg.status !== Image.Ready
         textFormat: Text.PlainText
         text: root.isCritical ? "!" : root.appInitial()
-        color: root.tileInk
+        color: root.isCritical ? root.themeDangerInk : root.textMuted
         font.family: Style.font.family
         font.pixelSize: Style.font.subtitle
         font.bold: true
@@ -379,29 +387,29 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
           spacing: Style.space(6)
 
-          Rectangle {
-            id: unreadDot
-            visible: root.unread || root.isInteractive
-            width: Style.space(6)
-            height: width
-            radius: width / 2
-            anchors.verticalCenter: parent.verticalCenter
-            color: root.tileInk
-          }
-
+          // App name, then its source when useful ("GitHub · Webhook").
           Text {
             id: appLabel
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width - (unreadDot.visible ? unreadDot.width + parent.spacing : 0)
+            width: Math.min(implicitWidth, parent.width - (sourceLabel.visible ? sourceLabel.implicitWidth + parent.spacing : 0)
               - (stackChip.visible ? stackChip.width + parent.spacing : 0))
             textFormat: Text.PlainText
-            text: String(entry.app || "System").toUpperCase()
+            text: String(entry.app || "System")
             color: root.textMuted
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             font.weight: Font.DemiBold
-            font.letterSpacing: 0.4
             elide: Text.ElideRight
+          }
+          Text {
+            id: sourceLabel
+            visible: root.sourceKind === "webhook"
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "\u00b7 " + root.t("source.webhook", "Webhook")
+            color: root.textMuted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
           }
 
           // Stack indicator: layers glyph + total count + chevron (click card to drill in)
@@ -528,18 +536,37 @@ Item {
         width: parent.width - (thumb.visible ? thumb.width + parent.spacing : 0)
         spacing: Style.space(3)
 
-        Text {
+        // Small unread dot beside the title; the card itself stays neutral.
+        Item {
           width: parent.width
-          textFormat: Text.PlainText
-          text: String(entry.summary || "")
-          visible: text.length > 0
-          color: root.textPrimary
+          height: titleText.implicitHeight
+          visible: titleText.text.length > 0
+          Rectangle {
+            id: unreadDot
+            visible: root.unread || root.isInteractive
+            y: Math.max(0, (titleMetrics.height - height) / 2)
+            width: Style.space(7)
+            height: width
+            radius: width / 2
+            color: root.tileInk
+            Accessible.role: Accessible.StaticText
+            Accessible.name: root.isInteractive ? "Needs a response" : "Unread"
+          }
+          FontMetrics { id: titleMetrics; font: titleText.font }
+          Text {
+            id: titleText
+            x: unreadDot.visible ? unreadDot.width + Style.space(7) : 0
+            width: parent.width - x
+            textFormat: Text.PlainText
+            text: String(entry.summary || "")
+            color: root.textPrimary
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.weight: Font.DemiBold
           wrapMode: Text.Wrap
           maximumLineCount: entry.isMedia ? 1 : 2
           elide: Text.ElideRight
+          }
         }
 
         Text {
@@ -548,6 +575,7 @@ Item {
           text: String(entry.body || "")
           visible: root.showBody && text.length > 0
           color: root.textSecondary
+          opacity: 0.92
           font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
           wrapMode: Text.Wrap
@@ -703,12 +731,20 @@ Item {
         }
       }
 
-      // Herald-style interactive actions (Approve / Decline / Custom + Reply toggle)
+      // Action row: live actions (Approve / Decline / Open / custom), the Reply
+      // toggle, and Send to AI, with "…" on the right for everything else.
+      Item {
+        id: actionRow
+        visible: !entry.isMedia || actionsFlow.hasLiveActions
+        width: parent.width
+        height: Math.max(actionsFlow.implicitHeight, moreBtn.height) + Style.space(4)
+
       Flow {
         id: actionsFlow
-        width: parent.width
+        readonly property bool hasLiveActions: root.isLive && (root.hasActions || (root.hasInlineReply && !root.replyOnly && !root.replyOpen))
+        y: Style.space(4)
+        width: parent.width - moreBtn.width - Style.space(8)
         spacing: Style.space(6)
-        visible: root.isLive && (root.hasActions || (root.hasInlineReply && !root.replyOnly && !root.replyOpen))
 
         Repeater {
           model: (root.isLive && entry && entry.actions && entry.actions.length > 0) ? entry.actions : []
@@ -794,7 +830,33 @@ Item {
             }
           }
         }
+        // Send to AI sits with the other primary actions unless an approval is waiting.
+        Pill {
+          visible: !entry.isMedia && !root.awaitingDecision
+          height: Style.space(26)
+          glyph: root.composing ? "\u{f0156}" : "\u{f0674}"
+          label: root.composing ? root.t("action.cancel", "Cancel")
+            : root.isCritical ? root.t("action.diagnose", "Diagnose with AI") : root.t("action.sendToAi", "Send to AI")
+          filled: root.isCritical && !root.composing
+          tinted: !root.isCritical || root.composing
+          onHit: root.composing = !root.composing
+        }
       }
+
+        Pill {
+          id: moreBtn
+          y: Style.space(5)
+          anchors.right: parent.right
+          height: Style.space(24)
+          iconOnly: true
+          active: root.overflowOpen
+          glyph: "\u{f01d8}" // md-dots-horizontal
+          label: root.t("action.more", "More actions")
+          opacity: root.overflowOpen || cardHover.hovered ? 1 : 0.7
+          onHit: root.overflowOpen = !root.overflowOpen
+        }
+      }
+
 
       // Inline Text Push / Reply input (shown automatically for reply-only, or when Reply is clicked)
       Row {
@@ -996,83 +1058,48 @@ Item {
         }
       }
 
-      // Pill row. At rest: Ask Agent / Diagnose with AI. On hover the same slot
-      // cross-fades to Snooze, Mute, Agent, Close, so the card never changes height.
-      Item {
-        id: pillArea
-        visible: !entry.isMedia
+      // Overflow, opened from "…": labelled so every action says what it does.
+      Flow {
+        id: overflowRow
+        visible: root.overflowOpen
         width: parent.width
-        height: Style.space(24) + Style.space(6)
-        readonly property bool labelled: width >= Style.space(root.isBanner ? 330 : 270)
-
-        Row {
-          id: restPills
-          y: Style.space(6)
-          spacing: Style.space(6)
-          opacity: root.hot ? 0 : 1
-          enabled: !root.hot
-          visible: opacity > 0
-          Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
-          Pill {
-            glyph: "\u{f0674}"
-            label: root.composing ? "Cancel" : root.isCritical ? "Diagnose with AI" : "Ask Agent"
-            filled: root.isCritical && !root.composing
-            tinted: !root.isCritical || root.composing
-            onHit: root.composing = !root.composing
-          }
+        spacing: Style.space(6)
+        Pill {
+          visible: root.awaitingDecision
+          glyph: root.composing ? "\u{f0156}" : "\u{f0674}"
+          label: root.composing ? root.t("action.cancel", "Cancel") : root.t("action.sendToAi", "Send to AI")
+          active: root.composing
+          onHit: root.composing = !root.composing
         }
-
-        Row {
-          id: hoverPills
-          y: Style.space(6)
-          spacing: Style.space(5)
-          opacity: root.hot ? 1 : 0
-          enabled: root.hot
-          visible: opacity > 0
-          Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
-          Pill {
-            glyph: root.copiedAll ? "\u{f012c}" : "\u{f018f}" // md-check / md-content-copy
-            label: root.copiedAll ? "Copied" : "Copy"
-            tinted: root.copiedAll
-            iconOnly: !pillArea.labelled
-            onHit: root.copyNotificationText()
-          }
-          Pill {
-            visible: root.allowSnooze
-            glyph: "\u{f068e}" // md-alarm-snooze
-            label: "Snooze"
-            active: root.snoozing
-            iconOnly: !pillArea.labelled
-            onHit: root.snoozing = !root.snoozing
-          }
-          Pill {
-            glyph: "\u{f009b}" // md-bell-off-outline
-            label: "Mute"
-            iconOnly: !pillArea.labelled
-            onHit: root.muteAppRequested()
-          }
-          Pill {
-            glyph: "\u{f0674}"
-            label: root.composing ? "Cancel" : root.isCritical ? "Diagnose" : "Agent"
-            filled: root.isCritical && !root.composing
-            active: root.composing
-            iconOnly: !pillArea.labelled
-            onHit: root.composing = !root.composing
-          }
-          Pill {
-            visible: root.isBanner
-            glyph: "\u{f06d1}" // md-eye-off-outline
-            label: "Hide"
-            iconOnly: !pillArea.labelled
-            onHit: root.hidePopupRequested()
-          }
-          Pill {
-            glyph: "\u{f0156}" // md-close
-            label: "Close"
-            danger: true
-            iconOnly: !pillArea.labelled
-            onHit: root.clearRequested()
-          }
+        Pill {
+          glyph: root.copiedAll ? "\u{f012c}" : "\u{f018f}" // md-check / md-content-copy
+          label: root.copiedAll ? root.t("action.copied", "Copied") : root.t("action.copy", "Copy")
+          tinted: root.copiedAll
+          onHit: root.copyNotificationText()
+        }
+        Pill {
+          visible: root.allowSnooze
+          glyph: "\u{f068e}" // md-alarm-snooze
+          label: root.t("action.snooze", "Snooze")
+          active: root.snoozing
+          onHit: root.snoozing = !root.snoozing
+        }
+        Pill {
+          glyph: "\u{f009b}" // md-bell-off-outline
+          label: root.t("action.mute", "Mute")
+          onHit: root.muteAppRequested()
+        }
+        Pill {
+          visible: root.isBanner
+          glyph: "\u{f06d1}" // md-eye-off-outline
+          label: root.t("action.hide", "Hide")
+          onHit: root.hidePopupRequested()
+        }
+        Pill {
+          glyph: "\u{f0156}" // md-close
+          label: root.t("action.close", "Close")
+          danger: true
+          onHit: root.clearRequested()
         }
       }
     }

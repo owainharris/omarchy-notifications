@@ -5,8 +5,9 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import "../lib/Policy.js" as Policy
+import "../lib/Brand.js" as Brand
 
-// Standalone Omarchy-native Settings Window for kudos.notifications.
+// Standalone Omarchy-native Settings Window for WatchOut (plugin id kudos.notifications).
 // 5 non-overlapping panes (General, Focus & Workspaces, Apps & Rules,
 // Appearance, Shortcuts) with live previews, flat hairline rows, search,
 // undo stack, Test Alert, and keyboard-first navigation.
@@ -14,7 +15,7 @@ FloatingWindow {
   id: win
   required property var service
 
-  title: "Notifications — Settings"
+  title: Brand.NAME + " — Settings"
   visible: true
   color: win.surface
   implicitWidth: 960
@@ -35,14 +36,27 @@ FloatingWindow {
   readonly property var profiles: service && service.policy && service.policy.profiles ? service.policy.profiles : []
   readonly property var webhooksCfg: service && service.policy && service.policy.webhooks ? service.policy.webhooks : ({ enabled: false, port: 8787, baseUrl: "", items: [] })
   readonly property var webhookItems: webhooksCfg.items && webhooksCfg.items.length !== undefined ? webhooksCfg.items : []
-  readonly property var webhookStatus: service && service.webhookStatus ? service.webhookStatus : ({ enabled: false, socketActive: false, serviceActive: false, port: 8787, tailscaleHost: "", funnelActive: false, suggestedBaseUrl: "http://127.0.0.1:8787" })
+  readonly property var webhookStatus: service && service.webhookStatus ? service.webhookStatus : ({ enabled: false, socketActive: false, serviceActive: false, port: 8787, tailscaleHost: "", funnelActive: false, funnelUrl: "", suggestedBaseUrl: "http://127.0.0.1:8787" })
+  readonly property bool funnelOn: !!webhookStatus.funnelActive
+  readonly property bool addressPublic: /^https:\/\//.test(effectiveWebhookBaseUrl())
+  readonly property bool funnelErrorShown: !!(service && service.funnelError)
+  readonly property string funnelSubtitle: {
+    var st = webhookStatus
+    if (funnelOn) return "On · " + String(st.funnelUrl || st.suggestedBaseUrl) + " is reachable from the internet and forwards to this computer."
+    if (st.tailscaleInstalled === false) return "Tailscale isn't installed, so webhooks only work from this computer."
+    if (st.tailscaleInstalled !== undefined && !st.tailscaleRunning) return "Tailscale isn't connected, so webhooks only work from this computer."
+    return "Off · only this computer" + (st.tailscaleHost ? " and your tailnet" : "") + " can reach your webhooks. Start Funnel to receive them from services like GitHub."
+  }
+  // The Funnel error, or a warning when Funnel is on but nothing listens behind it.
+  readonly property string funnelProblem: funnelErrorShown ? String(service.funnelError)
+    : (funnelOn && !webhookStatus.socketActive ? "Funnel is on, but the listener is off, so requests from the internet get no answer." : "")
   readonly property string appVersion: service && service.manifest && service.manifest.version ? String(service.manifest.version) : "1.4"
 
   readonly property var paneList: [
     { id: "general",    group: 0, glyph: "\u{f0493}", title: "General",            subtitle: "Notification types, banners, display, and history retention", keywords: "popups sound workspace badges style banner duration keep click copy body media thumbnails bar badge history days max items snooze" },
     { id: "focus",      group: 0, glyph: "\u{f0594}", title: "Focus & Workspaces", subtitle: "Automated quiet schedules, 6-page workspace muting, and profile hotkeys", keywords: "focus schedules timeline profiles night deep work workspace scope mute p1 p2 p3 p4 p5 p6 priority days" },
     { id: "apps",       group: 0, glyph: "\u{f003b}", title: "Apps & Rules",       subtitle: "Per-app mute, stacking vs coalescing, and Focus allowlist", keywords: "apps rules mute coalesce stack allow focus break through" },
-    { id: "webhooks",   group: 0, glyph: "\u{f0628}", title: "Webhooks",           subtitle: "Opt-in HTTP listener, Tailscale push URLs, auth, and payload field mapping", keywords: "webhooks http listener tailscale funnel auth header hmac secret capture sample mapping template filter" },
+    { id: "webhooks",   group: 0, glyph: "\u{f0628}", title: "Webhooks",           subtitle: "Turn requests from other services into notifications, privately or through Tailscale Funnel", keywords: "webhooks http listener tailscale funnel auth header hmac secret capture sample mapping template filter" },
     { id: "appearance", group: 1, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Theme surface, drawer chrome, motion style, and card geometry", keywords: "theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none padding radius gap group border thickness reset" },
     { id: "shortcuts",  group: 1, glyph: "\u{f030c}", title: "Shortcuts",          subtitle: "Global Hyprland keybindings and active profile hotkeys", keywords: "shortcuts hotkeys keybindings hyprland mute all workspace profile" }
   ]
@@ -482,7 +496,7 @@ FloatingWindow {
   Process {
     id: picker
     property string target: ""
-    command: ["/usr/bin/hyprpicker", "-f", "hex"]
+    command: ["hyprpicker", "-f", "hex"]
     stdout: StdioCollector {
       onStreamFinished: {
         var hex = text.trim()
@@ -491,8 +505,10 @@ FloatingWindow {
     }
     onExited: win.pickingColor = false
   }
+  // Hidden when hyprpicker is not installed; hex inputs still work.
+  readonly property bool canPickColor: !service || !service.toolsProbed || service.hasTool("hyprpicker")
   function pickScreenColor(targetKey) {
-    if (picker.running) return
+    if (picker.running || !canPickColor) return
     picker.target = targetKey
     win.pickingColor = true
     picker.running = true
@@ -705,6 +721,61 @@ FloatingWindow {
     }
   }
 
+  // FlatRow with a status dot and a subtitle that wraps (it often holds a URL).
+  component StatusRow: Item {
+    id: sr
+    property string title: ""
+    property string subtitle: ""
+    property color tone: win.dim
+    property bool topRule: true
+    default property alias control: srSlot.data
+    width: parent ? parent.width : 0
+    height: Math.max(Style.space(60), Math.max(srText.implicitHeight, srSlot.implicitHeight) + Style.space(24))
+    Rectangle { visible: sr.topRule; width: parent.width; height: 1; color: win.hairline }
+    Rectangle {
+      x: 0
+      y: srText.y + Style.space(6)
+      width: Style.space(8); height: width; radius: width / 2
+      color: sr.tone
+    }
+    Column {
+      id: srText
+      x: Style.space(18)
+      width: Math.max(0, srSlot.x - x - Style.space(16))
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(3)
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: sr.title
+        color: win.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        font.weight: Font.Medium
+        elide: Text.ElideRight
+      }
+      Text {
+        visible: sr.subtitle.length > 0
+        width: parent.width
+        textFormat: Text.PlainText
+        text: sr.subtitle
+        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+        color: win.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+    }
+    Item {
+      id: srSlot
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      implicitWidth: childrenRect.width
+      implicitHeight: childrenRect.height
+      width: implicitWidth
+      height: implicitHeight
+    }
+  }
+
   component StepperBox: Rectangle {
     id: sb
     property int value: 0
@@ -725,7 +796,7 @@ FloatingWindow {
       anchors.fill: parent
       Rectangle {
         width: Style.space(28); height: parent.height; color: "transparent"
-        Text { anchors.centerIn: parent; text: "−"; color: sb.interactive && sb.value > sb.minVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "−"; color: sb.interactive && sb.value > sb.minVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
         MouseArea { anchors.fill: parent; enabled: sb.interactive; cursorShape: Qt.PointingHandCursor; onClicked: if (sb.value > sb.minVal) sb.changed(Math.max(sb.minVal, sb.value - sb.step)) }
       }
       Text {
@@ -740,7 +811,7 @@ FloatingWindow {
       }
       Rectangle {
         width: Style.space(28); height: parent.height; color: "transparent"
-        Text { anchors.centerIn: parent; text: "+"; color: sb.interactive && sb.value < sb.maxVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "+"; color: sb.interactive && sb.value < sb.maxVal ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
         MouseArea { anchors.fill: parent; enabled: sb.interactive; cursorShape: Qt.PointingHandCursor; onClicked: if (sb.value < sb.maxVal) sb.changed(Math.min(sb.maxVal, sb.value + sb.step)) }
       }
     }
@@ -1105,7 +1176,7 @@ FloatingWindow {
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          height: Style.space(42)
+          height: Style.space(52)
           color: "transparent"
           Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: win.hairline }
           Row {
@@ -1113,18 +1184,29 @@ FloatingWindow {
             anchors.leftMargin: Style.space(14)
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(8)
-            Rectangle {
+            Image {
               anchors.verticalCenter: parent.verticalCenter
-              width: Style.space(7); height: width; radius: width / 2
-              color: win.okTone
+              width: Style.space(18); height: width
+              sourceSize.width: width; sourceSize.height: height
+              source: Brand.iconDataUrl("normal", { ink: String(win.ink) })
             }
-            Text {
+            Column {
               anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: "Notifications " + win.appVersion
-              color: win.muted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              Text {
+                textFormat: Text.PlainText
+                text: Brand.NAME + " " + win.appVersion
+                color: win.ink
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.weight: Font.DemiBold
+              }
+              Text {
+                textFormat: Text.PlainText
+                text: Brand.TAGLINE
+                color: win.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
             }
           }
         }
@@ -1655,11 +1737,11 @@ FloatingWindow {
               Item {
                 x: Style.space(14); y: Style.space(70)
                 width: parent.width - Style.space(28); height: Style.space(16)
-                Text { x: 0; text: "00:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { x: parent.width * 0.25 - width / 2; text: "06:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { x: parent.width * 0.50 - width / 2; text: "12:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { x: parent.width * 0.75 - width / 2; text: "18:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
-                Text { anchors.right: parent.right; text: "24:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
+                Text { textFormat: Text.PlainText; x: 0; text: "00:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
+                Text { textFormat: Text.PlainText; x: parent.width * 0.25 - width / 2; text: "06:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
+                Text { textFormat: Text.PlainText; x: parent.width * 0.50 - width / 2; text: "12:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
+                Text { textFormat: Text.PlainText; x: parent.width * 0.75 - width / 2; text: "18:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
+                Text { textFormat: Text.PlainText; anchors.right: parent.right; text: "24:00"; color: win.dim; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
               }
             }
 
@@ -1785,7 +1867,7 @@ FloatingWindow {
                   }
                   ActionBtn {
                     anchors.verticalCenter: parent.verticalCenter
-                    label: isEditing ? "Editing" : "Edit"
+                    label: isEditing ? "Done" : "Edit"
                     primary: isEditing
                     onClicked: if (isEditing) win.draft = null; else win.editProfile(modelData)
                   }
@@ -1827,7 +1909,7 @@ FloatingWindow {
 
                     Column {
                       width: parent.width; spacing: Style.space(4)
-                      Text { text: "Name"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { textFormat: Text.PlainText; text: "Name"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       BoundInput {
                         width: parent.width
                         boundText: win.draft ? String(win.draft.name || "") : ""
@@ -1839,7 +1921,7 @@ FloatingWindow {
 
                     Column {
                       width: parent.width; spacing: Style.space(4)
-                      Text { text: "Active days"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { textFormat: Text.PlainText; text: "Active days"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       Row {
                         width: parent.width; spacing: Style.space(4)
                         Repeater {
@@ -1879,7 +1961,7 @@ FloatingWindow {
                       width: parent.width; spacing: Style.space(8)
                       Column {
                         width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
-                        Text { text: "Starts (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                        Text { textFormat: Text.PlainText; text: "Starts (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                         BoundInput {
                           width: parent.width
                           boundText: win.draft ? String(win.draft.start || "09:00") : ""
@@ -1887,10 +1969,10 @@ FloatingWindow {
                           onCommitted: function(v) { if (win.draft) { var d2 = Object.assign({}, win.draft); d2.start = v; win.draft = d2 } }
                         }
                       }
-                      Text { anchors.bottom: parent.bottom; bottomPadding: Style.space(6); text: "→"; color: win.muted; font.family: Style.font.family }
+                      Text { textFormat: Text.PlainText; anchors.bottom: parent.bottom; bottomPadding: Style.space(6); text: "→"; color: win.muted; font.family: Style.font.family }
                       Column {
                         width: (parent.width - Style.space(24)) / 2; spacing: Style.space(4)
-                        Text { text: "Ends (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                        Text { textFormat: Text.PlainText; text: "Ends (HH:MM)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                         BoundInput {
                           width: parent.width
                           boundText: win.draft ? String(win.draft.end || "12:00") : ""
@@ -1902,7 +1984,7 @@ FloatingWindow {
 
                     Column {
                       width: parent.width; spacing: Style.space(4)
-                      Text { text: "Shortcut key (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { textFormat: Text.PlainText; text: "Shortcut key (optional)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       BoundInput {
                         width: parent.width
                         boundText: win.draft ? String(win.draft.shortcut || "") : ""
@@ -1921,7 +2003,7 @@ FloatingWindow {
 
                     Item {
                       width: parent.width; height: Style.space(26)
-                      Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute popups"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+                      Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute popups"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
                       RectSwitch {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         checked: !!(win.draft && win.draft.muteBanners)
@@ -1930,7 +2012,7 @@ FloatingWindow {
                     }
                     Item {
                       width: parent.width; height: Style.space(26)
-                      Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute sound"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+                      Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Mute sound"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
                       RectSwitch {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         checked: !!(win.draft && win.draft.muteSound)
@@ -1940,7 +2022,7 @@ FloatingWindow {
 
                     Column {
                       width: parent.width; spacing: Style.space(4)
-                      Text { text: "Target workspaces (empty = all)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { textFormat: Text.PlainText; text: "Target workspaces (empty = all)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       Row {
                         width: parent.width; spacing: Style.space(4)
                         Repeater {
@@ -1977,7 +2059,7 @@ FloatingWindow {
 
                     Column {
                       width: parent.width; spacing: Style.space(4)
-                      Text { text: "Allowed apps (comma-separated)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { textFormat: Text.PlainText; text: "Allowed apps (comma-separated)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       BoundInput {
                         width: parent.width
                         boundText: win.draft && win.draft.allowApps ? Array.from(win.draft.allowApps).join(", ") : ""
@@ -1995,7 +2077,7 @@ FloatingWindow {
 
                     Item {
                       width: parent.width; height: Style.space(28)
-                      Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Priority (higher wins overlap)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { textFormat: Text.PlainText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Priority (higher wins overlap)"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       StepperBox {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         value: win.draft && win.draft.priority !== undefined ? Number(win.draft.priority) : 10
@@ -2109,139 +2191,186 @@ FloatingWindow {
             visible: win.activePane === "webhooks"
             width: parent.width
 
-            // Hero Listener & Network Status Stage
+            // Status card: listener, public access through Tailscale Funnel, and the address
+            // copied into every webhook URL. Each row says what is happening in plain words.
             Rectangle {
-              visible: win.searchQuery.trim().length === 0
+              visible: win.searchQuery.trim().length === 0 || win.matchesSearch("listener tailscale funnel public address base url internet")
               width: parent.width
-              height: hookStageCol.implicitHeight + Style.space(24)
-              radius: Style.space(6)
+              height: hookStageCol.implicitHeight + Style.space(8)
+              radius: Style.space(8)
               color: win.stageBg
               border.width: 1
               border.color: win.edge
 
               Column {
                 id: hookStageCol
-                x: Style.space(14); y: Style.space(12)
-                width: parent.width - Style.space(28)
-                spacing: Style.space(10)
+                x: Style.space(16); y: Style.space(4)
+                width: parent.width - Style.space(32)
 
-                Item {
-                  width: parent.width; height: Style.space(28)
-                  Row {
-                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(8)
-                    Rectangle {
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(8); height: width; radius: width / 2
-                      color: win.webhookStatus.socketActive ? win.okTone : win.dim
-                    }
-                    Text {
-                      anchors.verticalCenter: parent.verticalCenter
-                      textFormat: Text.PlainText
-                      text: win.webhookStatus.socketActive
-                        ? ("SOCKET ACTIVE · 127.0.0.1:" + Number(win.webhookStatus.port || 8787) + (win.webhookStatus.serviceActive ? " (handler warm)" : " (0 MB idle)"))
-                        : "LISTENER DISABLED · PORT CLOSED (0 MB RAM)"
-                      color: win.webhookStatus.socketActive ? win.ink : win.muted
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      font.weight: Font.DemiBold
-                      font.letterSpacing: 0.6
-                    }
+                StatusRow {
+                  topRule: false
+                  tone: win.webhookStatus.socketActive ? win.okTone : win.dim
+                  title: "Webhook listener"
+                  subtitle: win.webhookStatus.socketActive
+                    ? "On · listening on 127.0.0.1:" + Number(win.webhookStatus.port || 8787) + ". It uses no memory until a request arrives."
+                    : "Off · nothing is listening, so webhooks can't reach this computer."
+                  RectSwitch {
+                    checked: !!(win.service && win.service.webhooksEnabled)
+                    onToggled: function(v) { if (win.service) win.service.setWebhooksEnabled(v) }
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.name: "Webhook listener"
                   }
+                }
+
+                StatusRow {
+                  tone: win.funnelOn ? win.okTone : win.webhookStatus.tailscaleRunning ? win.dim : win.warnTone
+                  title: "Public access (Tailscale Funnel)"
+                  subtitle: win.funnelSubtitle
                   Row {
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                     spacing: Style.space(8)
                     ActionBtn {
-                      label: "Refresh"
-                      onClicked: if (win.service) win.service.refreshWebhookStatus()
+                      visible: !win.funnelOn
+                      label: win.service && win.service.funnelBusy ? "Starting…" : "Start Tailscale Funnel"
+                      glyph: "\u{f0318}" // md-earth
+                      primary: true
+                      interactive: !!win.service && !win.service.funnelBusy
+                      onClicked: win.service.startFunnel()
                     }
                     ActionBtn {
-                      label: "+ New Webhook"
-                      primary: true
-                      onClicked: win.createNewWebhook()
+                      visible: win.funnelOn
+                      label: win.service && win.service.funnelBusy ? "Stopping…" : "Stop Funnel"
+                      interactive: !!win.service && !win.service.funnelBusy
+                      onClicked: win.service.stopFunnel()
                     }
                   }
                 }
 
-                Rectangle { width: parent.width; height: 1; color: win.hairline }
-
-                // Tailscale & public URL summary
-                Item {
-                  width: parent.width; height: Style.space(28)
-                  Row {
-                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                // What went wrong and how to fix it, right under the button that failed.
+                Rectangle {
+                  visible: win.funnelProblem.length > 0
+                  width: parent.width
+                  height: funnelProblemCol.implicitHeight + Style.space(20)
+                  radius: Style.space(6)
+                  color: Util.alpha(win.funnelErrorShown ? win.danger : win.warnTone, 0.10)
+                  border.width: 1
+                  border.color: Util.alpha(win.funnelErrorShown ? win.danger : win.warnTone, 0.40)
+                  Column {
+                    id: funnelProblemCol
+                    x: Style.space(12); y: Style.space(10)
+                    width: parent.width - Style.space(24)
                     spacing: Style.space(8)
                     Text {
-                      anchors.verticalCenter: parent.verticalCenter
+                      width: parent.width
                       textFormat: Text.PlainText
-                      text: win.webhookStatus.tailscaleHost
-                        ? ("Tailscale: " + win.webhookStatus.tailscaleHost + (win.webhookStatus.funnelActive ? " (Funnel active)" : " (Funnel off)"))
-                        : "Tailscale: not detected (using localhost)"
-                      color: win.webhookStatus.tailscaleHost ? win.accent : win.muted
+                      wrapMode: Text.Wrap
+                      text: win.funnelProblem
+                      color: win.funnelErrorShown ? win.danger : win.warnTone
                       font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
+                      font.pixelSize: Style.font.bodySmall
                     }
-                  }
-                  Row {
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(6)
-                    ActionBtn {
-                      visible: String(win.webhookStatus.tailscaleHost || "").length > 0
-                      label: "Use Tailscale URL"
-                      accentTone: true
-                      onClicked: {
-                        if (!win.service) return
-                        var tsUrl = (win.webhookStatus.suggestedBaseUrl && String(win.webhookStatus.suggestedBaseUrl).indexOf("https://") === 0)
-                          ? String(win.webhookStatus.suggestedBaseUrl)
-                          : ("https://" + win.webhookStatus.tailscaleHost)
-                        win.service.setWebhookBaseUrl(tsUrl)
+                    Row {
+                      visible: openTsBtn.visible || listenerOnBtn.visible
+                      spacing: Style.space(8)
+                      ActionBtn {
+                        id: openTsBtn
+                        visible: !!(win.service && win.service.funnelActionUrl) && win.funnelErrorShown
+                        label: "Open Tailscale"
+                        glyph: "\u{f03cc}" // md-open-in-new
+                        onClicked: win.service.openExternal(win.service.funnelActionUrl)
+                      }
+                      ActionBtn {
+                        id: listenerOnBtn
+                        visible: !win.funnelErrorShown && win.funnelOn && !win.webhookStatus.socketActive
+                        label: "Turn on the listener"
+                        onClicked: if (win.service) win.service.setWebhooksEnabled(true)
                       }
                     }
+                  }
+                }
+
+                StatusRow {
+                  tone: win.addressPublic ? win.okTone : win.dim
+                  title: "Webhook address"
+                  subtitle: String(win.webhooksCfg.baseUrl || "").length > 0
+                    ? "Goes in front of /hooks/<token> in every webhook URL you copy."
+                    : "Automatic. Goes in front of /hooks/<token> in every webhook URL you copy."
+                  BoundInput {
+                    width: Style.space(300)
+                    boundText: String(win.webhooksCfg.baseUrl || "")
+                    placeholder: win.effectiveWebhookBaseUrl()
+                    textColor: win.accent
+                    onCommitted: function(v) { if (win.service) win.service.setWebhookBaseUrl(v) }
+                  }
+                }
+
+                Item {
+                  width: parent.width
+                  height: Style.space(40)
+                  Row {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(8)
                     ActionBtn {
-                      label: "Use Localhost"
-                      onClicked: if (win.service) win.service.setWebhookBaseUrl("")
+                      visible: win.funnelOn && String(win.webhooksCfg.baseUrl || "") !== String(win.webhookStatus.funnelUrl || "")
+                      label: "Use Funnel address"
+                      accentTone: true
+                      onClicked: win.service.setWebhookBaseUrl(String(win.webhookStatus.funnelUrl))
                     }
+                    ActionBtn {
+                      visible: String(win.webhooksCfg.baseUrl || "").length > 0
+                        && String(win.webhooksCfg.baseUrl) !== String(win.webhookStatus.suggestedBaseUrl || "")
+                      label: "Reset to automatic"
+                      onClicked: win.service.setWebhookBaseUrl("")
+                    }
+                  }
+                  ActionBtn {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: "Check again"
+                    glyph: "\u{f0450}" // md-refresh
+                    onClicked: if (win.service) win.service.refreshWebhookStatus()
                   }
                 }
 
                 Text {
                   visible: !!(win.service && win.service.webhookError && win.service.webhookError.length > 0)
+                  width: parent.width
+                  wrapMode: Text.Wrap
                   textFormat: Text.PlainText
                   text: win.service ? String(win.service.webhookError || "") : ""
                   color: win.danger
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
+                  bottomPadding: Style.space(10)
                 }
               }
             }
 
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "LISTENER" }
-            FlatRow {
-              topRule: false
-              title: "Enable webhook listener"
-              subtitle: "Uses systemd user socket activation — 0 idle RAM, wakes only on HTTP POST"
-              RectSwitch {
-                checked: !!(win.service && win.service.webhooksEnabled)
-                onToggled: function(v) { if (win.service) win.service.setWebhooksEnabled(v) }
+            Item {
+              visible: win.searchQuery.trim().length === 0
+              width: parent.width
+              height: Style.space(56)
+              Kicker {
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                text: "YOUR WEBHOOKS (" + win.webhookItems.length + ")"
+              }
+              ActionBtn {
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Style.space(4)
+                label: "New webhook"
+                glyph: "\u{f0415}" // md-plus
+                primary: true
+                onClicked: win.createNewWebhook()
               }
             }
-            FlatRow {
-              title: "Public base URL"
-              subtitle: "Prepended to each webhook's /hooks/<token> path (Tailscale Funnel or reverse proxy)"
-              BoundInput {
-                width: Style.space(280)
-                boundText: String(win.webhooksCfg.baseUrl || "")
-                placeholder: win.effectiveWebhookBaseUrl()
-                textColor: win.accent
-                onCommitted: function(v) { if (win.service) win.service.setWebhookBaseUrl(v) }
-              }
-            }
-
-            Kicker { visible: win.searchQuery.trim().length === 0; text: "CONFIGURED WEBHOOKS (" + win.webhookItems.length + ")" }
             Text {
               visible: win.webhookItems.length === 0
+              width: parent.width
+              wrapMode: Text.Wrap
               textFormat: Text.PlainText
-              text: "No webhooks yet. Click + New Webhook to generate an endpoint, capture a sample payload, and map fields."
+              text: "No webhooks yet. Create one to get a private URL, send a test request to it, then pick which fields become the notification."
               color: win.muted
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
@@ -2277,7 +2406,7 @@ FloatingWindow {
                   }
                   Text {
                     width: parent.width; textFormat: Text.PlainText; elide: Text.ElideRight
-                    text: (modelData.authMode === "header" ? "Header Key" : modelData.authMode === "hmac" ? "HMAC-SHA256" : "No auth")
+                    text: (modelData.authMode === "header" ? "Secret header" : modelData.authMode === "hmac" ? "Signed (HMAC)" : "No secret")
                       + "  ·  " + Number(modelData.deliveryCount || 0) + " delivered"
                     color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption
                   }
@@ -2297,7 +2426,7 @@ FloatingWindow {
                     }
                   }
                   ActionBtn {
-                    label: isEditing ? "Editing" : "Edit"
+                    label: isEditing ? "Done" : "Edit"
                     primary: isEditing
                     onClicked: if (isEditing) win.closeHookEditor(); else win.editWebhook(modelData)
                   }
@@ -2351,7 +2480,7 @@ FloatingWindow {
                   Column {
                     width: hookEdCol.narrow ? parent.width : parent.width - Math.round(parent.width * 0.34) - Style.space(12)
                     spacing: Style.space(4)
-                    FieldLabel { width: parent.width; text: "Push URL · paste into the sending service" }
+                    FieldLabel { width: parent.width; text: "Webhook URL · paste this into the service that sends events" }
                     Row {
                       width: parent.width; spacing: Style.space(6)
                       Rectangle {
@@ -2517,7 +2646,7 @@ FloatingWindow {
                       }
                     }
                     ActionBtn {
-                      label: "Copy test curl"
+                      label: "Copy test command"
                       onClicked: {
                         if (win.service && win.hookDraft) {
                           var url = win.webhookFullUrl(win.liveHookToken)
@@ -2736,8 +2865,8 @@ FloatingWindow {
                   HookMapField { width: mapGrid.colW; key: "summary"; label: "Summary"; placeholder: "{{body.title}}" }
                   HookMapField { width: mapGrid.colW; key: "body"; label: "Body"; placeholder: "{{body.message}}" }
                   HookMapField { width: mapGrid.colW; key: "app"; label: "App name · optional"; placeholder: "Defaults to the webhook name" }
-                  HookMapField { width: mapGrid.colW; key: "url"; label: "Click URL · http(s)"; placeholder: "{{body.html_url}}" }
-                  HookMapField { width: mapGrid.colW; key: "groupKey"; label: "Group key · optional"; placeholder: "{{body.repository.name}}" }
+                  HookMapField { width: mapGrid.colW; key: "url"; label: "Opens when clicked · http(s) link"; placeholder: "{{body.html_url}}" }
+                  HookMapField { width: mapGrid.colW; key: "groupKey"; label: "Stack by · optional"; placeholder: "{{body.repository.name}}" }
                   HookMapField { width: mapGrid.colW; key: "icon"; label: "Icon name · optional"; placeholder: "dialog-information" }
                   Column {
                     width: mapGrid.colW; spacing: Style.space(4)
@@ -2750,7 +2879,7 @@ FloatingWindow {
                   }
                   Column {
                     width: mapGrid.colW; spacing: Style.space(4)
-                    FieldLabel { width: parent.width; text: "Workspace · 0 = active" }
+                    FieldLabel { width: parent.width; text: "Workspace · 0 = current" }
                     StepperBox {
                       value: win.hookDraft ? Number(win.hookDraft.mapping.workspace || 0) : 0
                       minVal: 0; maxVal: 6; step: 1; suffix: ""
@@ -2788,7 +2917,7 @@ FloatingWindow {
                   }
                   Column {
                     width: opSeg.width; spacing: Style.space(4)
-                    FieldLabel { width: parent.width; text: "Operator" }
+                    FieldLabel { width: parent.width; text: "Condition" }
                     SegControl {
                       id: opSeg
                       options: ["eq", "neq", "contains"]
@@ -2909,11 +3038,11 @@ FloatingWindow {
                   x: Style.space(12); y: Style.space(12)
                   width: Style.space(28); height: width; radius: Style.space(6)
                   color: win.activeNavBg; border.width: 1; border.color: win.activeNavBorder
-                  Text { anchors.centerIn: parent; text: "C"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.body; font.bold: true }
+                  Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "C"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.body; font.bold: true }
                 }
-                Text { x: Style.space(48); y: Style.space(11); text: "CURSOR"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold }
-                Text { x: Style.space(48); y: Style.space(26); text: "Run shell command?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
-                Text { x: Style.space(48); y: Style.space(44); text: "npm test -- --watch=false"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(11); text: "Cursor"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold }
+                Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(26); text: "Run shell command?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
+                Text { textFormat: Text.PlainText; x: Style.space(48); y: Style.space(44); text: "npm test -- --watch=false"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                 Row {
                   x: Style.space(48); y: Style.space(76); spacing: Style.space(8)
                   ActionBtn { label: "Approve"; primary: true }
@@ -2938,7 +3067,7 @@ FloatingWindow {
                   width: parent.width - Style.space(16); height: Style.space(26)
                   radius: Style.space(13)
                   color: win.cardBg; border.width: 1; border.color: win.edge
-                  Text { x: Style.space(12); anchors.verticalCenter: parent.verticalCenter; text: "Notifications"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.DemiBold }
+                  Text { x: Style.space(12); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: Brand.NAME; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.DemiBold }
                 }
                 Rectangle {
                   x: Style.space(16); y: Style.space(50)
@@ -2951,9 +3080,9 @@ FloatingWindow {
                   width: parent.width - Style.space(16); height: Style.space(62)
                   radius: Style.space(win.d.radius)
                   color: win.cardBg; border.width: Number(win.d.thickness); border.color: win.service ? win.service.outline : win.edge
-                  Text { x: Style.space(10); y: Style.space(8); text: "SLACK · 3 new"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold }
-                  Text { x: Style.space(10); y: Style.space(24); text: "Alex: Ready for release?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Medium }
-                  Text { x: Style.space(10); y: Style.space(41); text: "Click stack to unfold"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
+                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(8); text: "Slack · 3 new"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold }
+                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(24); text: "Alex: Ready for release?"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Medium }
+                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(41); text: "Click stack to unfold"; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption - 1 }
                 }
               }
             }
@@ -3020,6 +3149,7 @@ FloatingWindow {
                     ActionBtn {
                       anchors.verticalCenter: parent.verticalCenter
                       glyph: "\u{f020a}"
+                      visible: win.canPickColor
                       onClicked: win.pickScreenColor(modelData.key)
                     }
                   }
@@ -3110,6 +3240,7 @@ FloatingWindow {
                 }
                 ActionBtn {
                   glyph: "\u{f020a}"
+                  visible: win.canPickColor
                   interactive: win.d.showDrawerBackground !== false
                   onClicked: win.pickScreenColor("drawerBgColor")
                 }
@@ -3149,18 +3280,18 @@ FloatingWindow {
                   readonly property int curVal: Number(win.d[modelData.key])
                   width: parent.cardW; height: Style.space(60); radius: Style.space(6)
                   color: win.cardBg; border.width: 1; border.color: win.edge
-                  Text { x: Style.space(10); y: Style.space(8); text: modelData.label; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                  Text { x: Style.space(10); y: Style.space(30); text: String(curVal) + " px"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
+                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(8); text: modelData.label; color: win.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                  Text { textFormat: Text.PlainText; x: Style.space(10); y: Style.space(30); text: String(curVal) + " px"; color: win.ink; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
                   Row {
                     anchors.right: parent.right; anchors.rightMargin: Style.space(4); y: Style.space(26); spacing: Style.space(2)
                     Rectangle {
                       width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: "transparent"
-                      Text { anchors.centerIn: parent; text: "−"; color: curVal > modelData.min ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+                      Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "−"; color: curVal > modelData.min ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
                       MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal > modelData.min) win.designField(modelData.key, Math.max(modelData.min, curVal - modelData.step)) }
                     }
                     Rectangle {
                       width: Style.space(22); height: Style.space(24); radius: Style.space(4); color: "transparent"
-                      Text { anchors.centerIn: parent; text: "+"; color: curVal < modelData.max ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
+                      Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "+"; color: curVal < modelData.max ? win.ink : win.dim; font.family: Style.font.family; font.pixelSize: Style.font.body }
                       MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (curVal < modelData.max) win.designField(modelData.key, Math.min(modelData.max, curVal + modelData.step)) }
                     }
                   }
@@ -3199,6 +3330,7 @@ FloatingWindow {
                 ActionBtn {
                   anchors.verticalCenter: parent.verticalCenter
                   glyph: "\u{f020a}"
+                  visible: win.canPickColor
                   onClicked: win.pickScreenColor("hex")
                 }
               }
@@ -3308,7 +3440,7 @@ FloatingWindow {
           x: Style.space(14); y: Style.space(12)
           width: parent.width - Style.space(28)
           spacing: Style.space(7)
-          Text { text: "KEYBOARD SHORTCUTS"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Bold; font.letterSpacing: 1.0 }
+          Text { textFormat: Text.PlainText; text: "KEYBOARD SHORTCUTS"; color: win.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.weight: Font.Bold; font.letterSpacing: 1.0 }
           Repeater {
             model: [
               { k: "Ctrl+1..6", v: "Switch panes" },

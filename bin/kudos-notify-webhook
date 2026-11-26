@@ -38,7 +38,8 @@ async function dispatch(item, ctx) {
   const mapped = Object.fromEntries(Object.entries(item.mapping).map(([key, tpl]) => [key, engine.renderTemplate(tpl, ctx)]))
   const name = engine.renderTemplate(item.name, {})
   const urgency = ['critical','low'].includes(mapped.urgency) ? mapped.urgency : 'normal'
-  const args = ['send', '--app=' + (mapped.app || name), '--urgency=' + urgency, '--group=' + mapped.groupKey]
+  const args = ['send', '--app=' + (mapped.app || name), '--urgency=' + urgency, '--group=' + mapped.groupKey,
+    '--category=x-watchout.webhook']
   const url = engine.safeUrl(mapped.url)
   if (url) args.push('--open-url=' + url)
   if (/^P?[1-6]$/i.test(mapped.workspace)) args.push('--page=' + mapped.workspace.slice(-1))
