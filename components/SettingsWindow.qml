@@ -40,7 +40,6 @@ FloatingWindow {
   readonly property var webhookItems: webhooksCfg.items && webhooksCfg.items.length !== undefined ? webhooksCfg.items : []
   readonly property var webhookStatus: service && service.webhookStatus ? service.webhookStatus : ({ enabled: false, socketActive: false, serviceActive: false, port: 8787, tailscaleHost: "", funnelActive: false, funnelUrl: "", suggestedBaseUrl: "http://127.0.0.1:8787" })
   readonly property bool funnelOn: !!webhookStatus.funnelActive
-  readonly property bool addressPublic: /^https:\/\//.test(effectiveWebhookBaseUrl())
   readonly property bool funnelErrorShown: !!(service && service.funnelError)
   readonly property string funnelSubtitle: {
     var st = webhookStatus
@@ -717,9 +716,10 @@ FloatingWindow {
   function startActionTemplate(kind) {
     var id = "action-" + Date.now()
     if (kind === "script") {
-      if (service && !hasUserScript("word-count")) service.installExampleActionScript("word-count")
+      // Draft only: until the example is installed (the editor offers that button),
+      // no script is picked, so Save asks for one.
       openActionDraft(actionDraftFrom({ id: id, name: strings.t("actions.templates.scriptName"), match: {},
-        action: { type: "script", root: "user", name: "word-count" } }, true))
+        action: { type: "script", root: "user", name: hasUserScript("word-count") ? "word-count" : "" } }, true))
       return
     }
     openActionDraft(actionDraftFrom({ id: id, name: strings.t("actions.templates.aiFailedName"),
@@ -1871,7 +1871,6 @@ FloatingWindow {
     property int vpad: Style.space(16)
     property int spacing: Style.space(14)
     default property alias content: cardCol.data
-    readonly property alias body: cardCol
     width: parent ? parent.width : 0
     height: cardCol.implicitHeight + vpad * 2
     radius: win.cardRadius
@@ -2601,7 +2600,6 @@ FloatingWindow {
 
           // ========================================================== PANE 1: FOCUS & WORKSPACES
           Column {
-            id: focusPaneCol
             visible: win.activePane === "focus"
             width: parent.width
 
@@ -3136,7 +3134,6 @@ FloatingWindow {
 
           // ========================================================== PANE 2B: WEBHOOKS
           Column {
-            id: webhooksPaneCol
             visible: win.activePane === "webhooks"
             width: parent.width
 
@@ -3232,7 +3229,9 @@ FloatingWindow {
               }
 
               Column {
-                visible: win.hookAdvancedOpen
+                // Searchable, and shown while a search matches it, so "base url" finds the field.
+                readonly property string searchText: "custom base url address funnel reset automatic check again"
+                visible: win.hookAdvancedOpen || (win.searching && win.matchesSearch(searchText))
                 width: parent.width
                 spacing: Style.space(10)
                 bottomPadding: Style.space(16)
@@ -3893,7 +3892,6 @@ FloatingWindow {
 
           // ========================================================== PANE 2C: ACTIONS
           Column {
-            id: actionsPaneCol
             visible: win.activePane === "actions"
             width: parent.width
 
