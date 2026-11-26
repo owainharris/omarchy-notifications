@@ -19,12 +19,16 @@ A feature, setting, or resource registered through WatchOut and associated with 
 **Plugin override**  
 A decision from an active WatchOut plugin that takes precedence over a WatchOut setting for a supported behavior.
 
+**Plugin priority**  
+The user-editable order WatchOut uses when multiple active plugins override the same behavior.
+
 ## Relationships
 
 - Installing a **Plugin package** creates a **WatchOut plugin**.
 - Every installed **WatchOut plugin** receives **Full desktop-account access**.
 - WatchOut settings communicate that trust before installation.
 - Active plugins may apply **Plugin overrides** by default. For example, an override can show a banner that a WatchOut Focus setting would otherwise silence.
+- For each overridable behavior, the first active plugin in **Plugin priority** that supplies a decision wins. New plugins start at the bottom.
 - Removing a **WatchOut plugin** deletes its installed package and private data and removes every **Tracked contribution** it owns.
 - WatchOut reports that changes made directly outside its API may remain after removal.
 
@@ -46,4 +50,3 @@ A decision from an active WatchOut plugin that takes precedence over a WatchOut 
 
 - “Plugin” here means an extension installed into WatchOut. WatchOut itself is an Omarchy shell plugin, and the shell manages that separate lifecycle.
 - “Remove completely” covers the plugin and the resources WatchOut tracks for it. Changes made directly outside WatchOut are outside that cleanup.
-- The order of conflicting overrides from multiple plugins is still open.
