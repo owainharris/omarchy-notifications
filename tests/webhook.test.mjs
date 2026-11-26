@@ -8,6 +8,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import engine from '../lib/WebhookEngine.js'
+import actions from '../lib/ActionsEngine.js'
 import policy from '../lib/Policy.js'
 
 const root = path.join(import.meta.dirname, '..')
@@ -79,6 +80,9 @@ test('standalone HTTP listener authenticates, captures once, filters and dispatc
   assert.equal(ctl(['secret-has','demo']),true)
   assert.equal((await fs.stat(path.join(state,'webhook-secrets.json'))).mode & 0o777,0o600)
   const config = {webhooks:{enabled:true,items:[{...hook,filters:[{path:'body.title',op:'exists'}]}]}}
+  config.actions = {version:1,rules:['body.title','headers.x-partner-key','body.missing'].map((field,i) => ({
+    id:'rule-'+i,match:{source:'webhook',filters:[{path:field,op:'exists'}]},action:{type:'clipboard',template:''}
+  }))}
   await fs.writeFile(path.join(state,'policy.json'),JSON.stringify(config))
   const proc = spawn(process.execPath,[path.join(bin,'kudos-notify-webhook'),'--port','0'],{env})
   const closed = once(proc,'exit')
@@ -105,11 +109,32 @@ test('standalone HTTP listener authenticates, captures once, filters and dispatc
   assert.equal(sample.fields.find(f => f.path === 'body.title').value,'test')
   assert.equal(JSON.stringify(sample).includes('my-secret'),false)
   assert.deepEqual(await (await post('{}')).json(),{filtered:true})
-  assert.deepEqual(await (await post(JSON.stringify({title:'<b>Built</b>',url:'https://example.com/release'}))).json(),{delivered:true})
+  assert.deepEqual(await (await post(JSON.stringify({title:'<b>Built</b>',url:'https://example.com/release'}),{'X-WatchOut-Origin':'action'})).json(),{delivered:true})
   const args = JSON.parse(await fs.readFile(path.join(dir,'argv')))
+  const evidence = JSON.parse(args.find(a => a.startsWith('--action-evidence=')).split('=')[1])
+  assert.equal(evidence.length,1)
+  assert.deepEqual(Object.keys(evidence[0]).sort(),['fingerprint','ruleId'])
+  assert.equal(evidence[0].ruleId,'rule-0')
+  assert.ok(args.includes('--origin=action') && args.includes('--webhook-id=demo'))
+  assert.ok(!JSON.stringify(args).includes('my-secret'))
   assert.deepEqual(args.slice(-3),['--','Built','push'])
   for (const arg of ['--open-url=https://example.com/release','--page=3','--urgency=critical','--category=x-watchout.webhook']) assert.ok(args.includes(arg))
   assert.equal(JSON.parse(await fs.readFile(path.join(state,'webhook-stats.json'))).demo.deliveryCount,1)
+  // Send the request through the real outbound handler and listener, retaining the D-Bus argv at the boundary.
+  const runner = path.join(root,'bin/action-runner')
+  execFileSync(runner,['set-secret','forward'],{env:{...env,XDG_DATA_HOME:dir},input:JSON.stringify({secret:'my-secret'})})
+  const forward = policy.normalizeActionRule({id:'forward',action:{type:'webhook-forward',url:base+hook.token,
+    mapping:{title:'{{summary}}'},header:'X-Partner-Key'}})
+  const child = spawn(runner,['run'],{env:{...env,XDG_DATA_HOME:dir}})
+  const chunks = []
+  child.stdout.on('data',c => chunks.push(c))
+  child.stdin.end(JSON.stringify({version:1,rule:forward,notification:{summary:'Forwarded'},trigger:{mode:'manual'}}))
+  assert.equal((await once(child,'exit'))[0],0)
+  assert.equal(JSON.parse(Buffer.concat(chunks)).message,'HTTP 200')
+  const returned = JSON.parse(await fs.readFile(path.join(dir,'argv')))
+  assert.ok(returned.includes('--origin=action') && returned.includes('Forwarded'))
+  const origin = returned.find(a => a.startsWith('--origin=')).slice('--origin='.length)
+  assert.equal(actions.matches(forward,{source:'webhook',summary:'Forwarded',body:''},[],origin),false)
   for (let i=0;i<20;i++) await post('{}')
   assert.equal((await post('{}')).status,429)
   ctl(['secret-delete',hook.id])

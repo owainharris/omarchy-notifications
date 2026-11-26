@@ -8,6 +8,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
+import "lib/ActionsEngine.js" as Actions
 import "lib/Policy.js" as Policy
 import "file:///usr/share/omarchy/shell/plugins/notifications/Security.js" as Security
 import "lib/Store.js" as Store
@@ -80,6 +81,7 @@ Item {
     if (s === "focus" || s === "workspaces" || s === "profiles") return "focus"
     if (s === "apps" || s === "rules") return "apps"
     if (s === "webhooks" || s === "webhook" || s === "hooks") return "webhooks"
+    if (s === "actions") return "actions"
     if (s === "appearance" || s === "design" || s === "layout") return "appearance"
     if (s === "shortcuts" || s === "keys") return "shortcuts"
     return "general"
@@ -113,6 +115,227 @@ Item {
     savePolicy()
     syncWorkspaceState()
     return true
+  }
+
+  readonly property string actionRunner: decodeURIComponent(Qt.resolvedUrl("bin/action-runner").toString().replace(/^file:\/\//, ""))
+  Component { id: actionProcess; ActionProcess {} }
+  readonly property var actionTypes: Actions.actionTypes
+  property var actionScripts: []
+  property string actionError: ""
+  property var actionTestResult: null
+  property int actionTestSequence: 0
+  property int actionSkippedCount: 0
+  property var actionApprovals: []
+  property var actionQueue: []
+  property var actionActive: []
+  property var actionStarts: ({})
+  property var actionRegexCache: ({})
+  property var disabledRegex: ({})
+  property var regexJobs: []
+  property bool regexBusy: false
+  property int actionSequence: 0
+  readonly property var actionRunsByKey: {
+    var byKey = {}
+    for (var e of entries) if (e.actionRuns && e.actionRuns.length) byKey[e.key] = e.actionRuns
+    return byKey
+  }
+
+  function actionCommand(args, input, done) {
+    var worker = actionProcess.createObject(service, {command:[actionRunner].concat(args),
+      input:JSON.stringify(input || {}), done:done})
+    worker.running = true
+  }
+  function actionFeedback(r) { actionError = r.status === "failed" ? r.message : "" }
+  function listActionScripts() {
+    actionCommand(["list-scripts"], {}, function(r) { actionFeedback(r); actionScripts = r.scripts || [] })
+  }
+  function changeActionScript(cmd,name) {
+    actionCommand([cmd,name], {}, function(r) { actionFeedback(r); if (r.status === "completed") listActionScripts() })
+  }
+  function installExampleActionScript(name) { changeActionScript("install-example",name) }
+  function createCustomActionScript(name) { changeActionScript("create-script",name) }
+  function saveActionSecret(ruleId,secret) { actionCommand(["set-secret",ruleId],{secret:secret},actionFeedback) }
+  function deleteActionSecret(ruleId) { actionCommand(["delete-secret",ruleId],{},actionFeedback) }
+  function upsertActionRule(rule) {
+    var r = Policy.normalizeActionRule(rule)
+    if (!r) return "Invalid action rule."
+    var next = Policy.normalizePolicy(policy)
+    var index = next.actions.rules.findIndex(x => x.id === r.id)
+    if (index < 0) next.actions.rules.push(r)
+    else next.actions.rules[index] = r
+    pushPolicyUndo()
+    policy = next
+    savePolicy()
+    return ""
+  }
+  function deleteActionRule(id) {
+    var next = Policy.normalizePolicy(policy)
+    next.actions.rules = next.actions.rules.filter(r => r.id !== id)
+    pushPolicyUndo()
+    policy = next
+    savePolicy()
+  }
+
+  function regexKey(r,pattern,text) { return JSON.stringify([r.id,pattern,text]) }
+  function pumpRegex() {
+    if (regexBusy || !regexJobs.length) return
+    var j = regexJobs.shift()
+    activeRegexKey = j.key
+    regexBusy = true
+    actionCommand(["validate-regex"], {pattern:j.pattern,text:j.text}, function(result) {
+      if (result.timedOut) {
+        var disabled = Object.assign({},disabledRegex)
+        disabled["r:" + j.id] = true
+        disabledRegex = disabled
+        actionError = "Regex timed out for " + j.id
+      }
+      var cache = Object.assign({},actionRegexCache)
+      if (Object.keys(cache).length >= 2048) delete cache[Object.keys(cache)[0]]
+      cache[j.key] = result.matched === true
+      actionRegexCache = cache
+      activeRegexKey = ""
+      regexBusy = false
+      if (j.done) j.done()
+      Qt.callLater(service.pumpRegex)
+    })
+  }
+  property string activeRegexKey: ""
+  function matchEntry(rule,e,request) {
+    if (disabledRegex["r:" + rule.id]) return false
+    var n = Actions.notification(e, e.appKey || Policy.normalizeAppKey(e.desktopEntry,e.app))
+    return Actions.matches(rule,n,e.actionEvidence,e.origin,function(r,p,t) {
+      var k = regexKey(r,p,t)
+      if (actionRegexCache[k] !== undefined) return actionRegexCache[k]
+      if (request) request({key:k,id:r.id,pattern:p,text:t})
+      return false
+    })
+  }
+  function requestRegex(j) {
+    if (regexJobs.length >= 32 || activeRegexKey === j.key || regexJobs.some(x => x.key === j.key)) return
+    regexJobs.push(j)
+    Qt.callLater(service.pumpRegex)
+  }
+  function matchingActionsFor(entryKey) {
+    var e = entryByKey(entryKey)
+    return e ? policy.actions.rules.filter(r => matchEntry(r,e,requestRegex)) : []
+  }
+  function testActionRule(rule,sample,done) {
+    var sequence = ++actionTestSequence
+    function finish(matched) {
+      if (sequence === actionTestSequence) actionTestResult = matched
+      if (done) done(matched)
+      return matched
+    }
+    var r = Policy.normalizeActionRule(rule)
+    if (!r || !sample) return finish(false)
+    var job = null
+    var result = matchEntry(r,sample,j => { job = j })
+    if (job) {
+      if (regexJobs.length >= 32) return finish(false)
+      actionTestResult = null
+      job.done = function() { finish(matchEntry(r,sample)) }
+      regexJobs.push(job)
+      pumpRegex()
+      return null
+    }
+    return finish(result)
+  }
+  function automaticActions(e) {
+    if (e.origin === "action") return
+    var rules = policy.actions.rules.filter(r => r.autoRun)
+    function next(i) {
+      for (; i < rules.length; i++) {
+        var job = null
+        var r = rules[i]
+        if (matchEntry(r,e,j => { job = j })) submitAction(e,r,"automatic")
+        else if (job) {
+          if (regexJobs.length >= 32) { actionSkippedCount++; continue }
+          job.done = function() { next(i) }
+          regexJobs.push(job)
+          pumpRegex()
+          return
+        }
+      }
+    }
+    next(0)
+  }
+  function rejected(mode,reason) {
+    if (mode === "automatic") actionSkippedCount++
+    return reason
+  }
+  function runAction(entryKey,ruleId) {
+    var e = entryByKey(entryKey)
+    var r = matchingActionsFor(entryKey).find(r => r.id === ruleId)
+    return r ? submitAction(e,r,"manual") : "Action no longer matches."
+  }
+  function submitAction(e,r,mode) {
+    var pending = actionQueue.concat(actionActive,actionApprovals)
+    if (pending.some(j => j.key === e.key && j.rule.id === r.id)) return rejected(mode,"Action already pending.")
+    var now = Date.now()
+    var reason = Actions.rateError(r,actionStarts["r:" + r.id] || [],now)
+    if (reason) return rejected(mode,reason)
+    if (actionQueue.length + actionApprovals.length >= 32) return rejected(mode,"Action queue full.")
+    var n = Actions.notification(e,Policy.normalizeAppKey(e.desktopEntry,e.app))
+    var j = {key:e.key,rule:JSON.parse(JSON.stringify(r)),notification:n,mode:mode,runId:"a-" + now + "-" + (++actionSequence)}
+    if (Actions.descriptor(r.action.type).requiresApproval) {
+      j.approvalId = j.runId
+      j.prompt = Actions.aiPrompt(r.action,n)
+      j.expiresAt = now + 60000
+      actionApprovals = actionApprovals.concat([j])
+    } else {
+      actionQueue = actionQueue.concat([j])
+      pumpActions()
+    }
+    return ""
+  }
+  function denyAction(id) { actionApprovals = actionApprovals.filter(j => j.approvalId !== id) }
+  function approveAction(id) {
+    var j = actionApprovals.find(j => j.approvalId === id)
+    denyAction(id)
+    if (!j || j.expiresAt <= Date.now()) return "Approval expired."
+    actionQueue = actionQueue.concat([j])
+    pumpActions()
+    return ""
+  }
+  Timer {
+    interval: 500
+    running: service.actionApprovals.length > 0
+    repeat: true
+    onTriggered: service.actionApprovals = service.actionApprovals.filter(j => j.expiresAt > Date.now())
+  }
+  function recordAction(j,status,message,ts) {
+    var e = entryByKey(j.key)
+    if (!e) return
+    var runs = (e.actionRuns || []).filter(r => r.runId !== j.runId)
+    runs.push({runId:j.runId,ruleId:j.rule.id,ruleName:j.rule.name,mode:j.mode,status:status,message:message,ts:ts})
+    entries = entries.map(x => x.key === j.key ? Object.assign({},e,{actionRuns:runs.slice(-8)}) : x)
+    saveHistory()
+  }
+  function pumpActions() {
+    while (actionActive.length < 2 && actionQueue.length) {
+      var j = actionQueue[0]
+      actionQueue = actionQueue.slice(1)
+      launchAction(j)
+    }
+  }
+  function launchAction(j) {
+    var r = policy.actions.rules.find(r => r.id === j.rule.id)
+    var e = entryByKey(j.key)
+    var now = Date.now()
+    var times = actionStarts["r:" + j.rule.id] || []
+    var reason = !r || !e || !matchEntry(r,e) || JSON.stringify(r) !== JSON.stringify(j.rule)
+      ? "Action no longer matches." : Actions.rateError(r,times,now)
+    if (reason) { rejected(j.mode,reason); if (j.mode === "manual") actionError = reason; return }
+    actionStarts["r:" + r.id] = times.filter(t => t > now - 60000).concat([now])
+    actionActive = actionActive.concat([j])
+    recordAction(j,"running","",now)
+    actionCommand(["run"],{version:1,rule:r,notification:j.notification,
+      trigger:{mode:j.mode,runId:j.runId,ts:now}},function(result) {
+      actionActive = actionActive.filter(x => x.runId !== j.runId)
+      recordAction(j,result.status,result.message || "",Date.now())
+      if (result.notify && result.message) showActionResult(r.name,result.message)
+      pumpActions()
+    })
   }
 
   function sendTestAlert() {
@@ -975,7 +1198,11 @@ Item {
     appKey = Policy.normalizeAppKey(entry.desktopEntry, entry.app)
     if (!entry.sourcePage) entry.sourcePage = resolveAppPage(entry.desktopEntry, entry.app)
     entry.category = String(hints.category || "")
-    entry.source = Policy.entrySource(entry)
+    entry.source = Policy.entrySource(entry) || "desktop"
+    entry.origin = hints["watchout-origin"] === "action" ? "action" : ""
+    entry.webhookId = entry.source === "webhook" ? String(hints["watchout-webhook-id"] || "") : ""
+    try { entry.actionEvidence = Policy.actionEvidence(JSON.parse(hints["watchout-action-evidence"] || "[]")) }
+    catch (_) { entry.actionEvidence = [] }
     entry.mediaHint = !!hints["omarchy-media"]
     entry.isMedia = Policy.classifyMedia(entry)
     entry.quiet = entry.isMedia
@@ -1019,23 +1246,37 @@ Item {
     }
 
     liveRefs[key] = notification
+    publishEntry(entry,nextEntries,isCoalescedUpdate,now)
+  }
+
+  function showActionResult(summary,body) {
+    var now = Date.now()
+    var result = {key:"n-" + (++keySeed) + "-" + now, source:"desktop", origin:"action",
+      app:"WatchOut", summary:summary, body:body, urgency:1, ts:now, sourcePage:0,
+      actions:[], codes:[], live:false, isMedia:false, hasInlineReply:false, updateCount:0}
+    publishEntry(result,entries.slice(),false,now)
+  }
+
+  function publishEntry(entry,nextEntries,isCoalescedUpdate,now) {
     nextEntries.unshift(entry)
     if (nextEntries.length > maxItems) {
       nextEntries.slice(maxItems).forEach(removeThumb)
       nextEntries = nextEntries.slice(0, maxItems)
     }
     entries = nextEntries
-    if (!isTransient) saveHistory()
+    if (!entry.transient) saveHistory()
+
+    if (!isCoalescedUpdate) automaticActions(entry)
 
     // Evaluate delivery policy
     var decision = Policy.evaluateDelivery(entry, policy, now, soundEnabled, service.currentPage)
     if (decision.showBanner) {
-      var isAsk = hasReply || actions.length > 0 || urgency === 2
+      var isAsk = entry.hasInlineReply || entry.actions.length > 0 || entry.urgency === 2
       var timeoutMs = Policy.bannerTimeoutMs({ isMedia: entry.isMedia, isAsk: isAsk, durationMs: bannerDurationMs, keepUntilActed: keepBannersUntilActed })
-      showBanner(key, timeoutMs > 0 ? (now + timeoutMs) : 0)
+      showBanner(entry.key, timeoutMs > 0 ? (now + timeoutMs) : 0)
     }
     if (!entry.quiet && decision.playSound && !isCoalescedUpdate) {
-      playSound(urgency, appKey)
+      playSound(entry.urgency, Policy.normalizeAppKey(entry.desktopEntry,entry.app))
     }
   }
 
