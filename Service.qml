@@ -168,6 +168,21 @@ Item {
     savePolicy()
     return ""
   }
+  // Swaps a rule for one with a new ID in a single undo step. Used when a save
+  // replaces a forward secret: the old ID keeps its secret, so Undo can't pair
+  // the old endpoint with the new credential.
+  function replaceActionRule(oldId, rule) {
+    var r = Policy.normalizeActionRule(rule)
+    if (!r) return "Invalid action rule."
+    var next = Policy.normalizePolicy(policy)
+    var index = next.actions.rules.findIndex(x => x.id === oldId)
+    if (index < 0) next.actions.rules.push(r)
+    else next.actions.rules[index] = r
+    pushPolicyUndo()
+    policy = next
+    savePolicy()
+    return ""
+  }
   function deleteActionRule(id) {
     var next = Policy.normalizePolicy(policy)
     next.actions.rules = next.actions.rules.filter(r => r.id !== id)

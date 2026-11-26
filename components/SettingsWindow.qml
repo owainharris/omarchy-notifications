@@ -637,15 +637,19 @@ FloatingWindow {
     // The runner can't report whether a secret exists, so a header that is new
     // (or whose secret was removed) needs one before the rule can be saved.
     if (needsSecret && (!actDraft.savedHeader || actRemoveSecret) && !actSecretInput) { actFormError = strings.t("actions.error.secret"); return }
+    // A new secret for an existing rule goes under a fresh rule ID (see Service.replaceActionRule).
+    var oldId = actDraft.id
+    var replacing = needsSecret && actSecretInput.length > 0 && !actDraft.isNew
+    if (replacing) rule.id = "action-" + Date.now()
     // Same check upsertActionRule applies, before any secret is touched.
     if (!Policy.normalizeActionRule(rule)) { actFormError = strings.t("actions.error.invalid"); return }
     var publish = function() {
-      var err = service.upsertActionRule(rule)
+      var err = replacing ? service.replaceActionRule(oldId, rule) : service.upsertActionRule(rule)
       if (err) { actFormError = err; return }
       if (win.actRemoveSecret && !needsSecret) service.deleteActionSecret(rule.id)
       testAlertNotice = strings.t("actions.notice.saved")
       noticeTimer.restart()
-      if (win.actDraft && win.actDraft.id === rule.id) closeActionEditor()
+      if (win.actDraft && win.actDraft.id === oldId) closeActionEditor()
     }
     if (!needsSecret || !actSecretInput) { publish(); return }
     // Publish only after the secret is on disk, so the rule never runs without it.
