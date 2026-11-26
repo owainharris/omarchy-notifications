@@ -37,7 +37,13 @@ Item {
 
   property bool composing: false
   readonly property string entryIdentity: String(entry.key || "") + "/" + String(entry.revision || 0)
-  onEntryIdentityChanged: { composing = false; snoozing = false; overflowOpen = false }
+  onEntryIdentityChanged: {
+    composing = false
+    snoozing = false
+    overflowOpen = false
+    replyOpen = false
+    if (replyInput) replyInput.clear()
+  }
   readonly property string agentHelper: decodeURIComponent(Qt.resolvedUrl("../bin/send-to-agent").toString().replace(/^file:\/\//, ""))
   property var skills: []
   Process {
@@ -71,7 +77,8 @@ Item {
   signal replyFocusChanged(bool focused)
 
   readonly property bool isLive: !!entry.live
-  readonly property bool isCritical: Number(entry.urgency || 1) === 2
+  readonly property bool isCursorApproval: Policy.isCursorApproval(entry)
+  readonly property bool isCritical: !isCursorApproval && Number(entry.urgency || 1) === 2
   readonly property bool hasActions: !!(entry && entry.actions && entry.actions.length > 0)
   readonly property bool hasInlineReply: !!entry.hasInlineReply
   readonly property var codes: (entry && entry.codes && entry.codes.length !== undefined) ? entry.codes : []
@@ -80,7 +87,7 @@ Item {
   property bool replyOpen: false
   property string copiedCode: ""
   property bool copiedAll: false
-  property int pressRevision: -1
+  property string pressedEntryIdentity: ""
 
   readonly property color surfaceBg: service ? service.cardSurface : root.themeSurface
   readonly property color textPrimary: service ? service.ink : root.themeInk
@@ -338,7 +345,7 @@ Item {
       anchors.fill: parent
       acceptedButtons: Qt.LeftButton | Qt.RightButton
       onPressed: function(mouse) {
-        root.pressRevision = Number(entry.revision || 0)
+        root.pressedEntryIdentity = root.entryIdentity
         if (mouse.button === Qt.RightButton) {
           if (root.isBanner) root.hidePopupRequested()
           else root.clearRequested()
@@ -346,7 +353,7 @@ Item {
       }
       onClicked: function(mouse) {
         if (mouse.button !== Qt.LeftButton) return
-        if (root.pressRevision !== Number(entry.revision || 0)) return
+        if (root.pressedEntryIdentity !== root.entryIdentity) return
         if (!root.showStackHint && root.service && root.service.clickToCopy) {
           root.copyNotificationText()
           return
@@ -899,7 +906,11 @@ Item {
             required property int index
 
             readonly property string actId: String(modelData.id || "")
-            readonly property string actLabel: String(modelData.label || actId)
+            readonly property string actLabel: {
+              if (root.isCursorApproval && actId === "approve") return root.t("action.allow", "Allow")
+              if (root.isCursorApproval && actId === "decline") return root.t("action.reject", "Reject")
+              return String(modelData.label || actId)
+            }
             readonly property bool isDecline: /^(decline|deny|reject|cancel|no)$/i.test(actId) || /^(decline|deny|reject)$/i.test(actLabel)
             readonly property bool isPrimary: !isDecline && (index === 0 || /^(approve|accept|allow|yes|ok|confirm)$/i.test(actId))
 
@@ -932,10 +943,10 @@ Item {
             MouseArea {
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
-              onPressed: { root.pressRevision = Number(entry.revision || 0) }
+              onPressed: { root.pressedEntryIdentity = root.entryIdentity }
               onClicked: function(mouse) {
                 mouse.accepted = true
-                if (root.pressRevision !== Number(entry.revision || 0)) return
+                if (root.pressedEntryIdentity !== root.entryIdentity) return
                 root.actionTriggered(actBtn.actId)
               }
             }
@@ -958,7 +969,8 @@ Item {
             id: replyToggleTxt
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: root.t("action.reply", "Reply")
+            text: root.isCursorApproval ? root.t("action.rejectWithFeedback", "Reject with feedback")
+              : root.t("action.reply", "Reply")
             color: root.textPrimary
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall
@@ -975,9 +987,16 @@ Item {
             }
           }
         }
+        Pill {
+          visible: root.isCursorApproval && !root.isLive && !!root.service
+          height: Style.space(26)
+          label: root.t("action.openCursor", "Open Cursor")
+          onHit: root.service.focusEntryApp(root.entry)
+        }
+
         // Send to AI sits with the other primary actions unless an approval is waiting.
         Pill {
-          visible: !entry.isMedia && !root.awaitingDecision
+          visible: !entry.isMedia && !root.awaitingDecision && !root.isCursorApproval
           height: Style.space(26)
           glyph: root.composing ? "\u{f0156}" : "\u{f0674}"
           label: root.composing ? root.t("action.cancel", "Cancel")
@@ -1084,7 +1103,7 @@ Item {
             id: sendTxt
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: root.t("action.send", "Send")
+            text: root.isCursorApproval ? root.t("action.rejectAndSend", "Reject and send") : root.t("action.send", "Send")
             color: sendBtn.canSend ? root.themeOnAccent : root.textMuted
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall

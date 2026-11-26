@@ -80,6 +80,20 @@ test("scheduled overnight profile evaluates local time and priority", () => {
   assert.equal(r2.playSound, true)
 })
 
+test("Cursor hook requests remain identifiable after history reload", () => {
+  const entry = {
+    app: "Cursor", desktopEntry: "cursor", groupHint: "cursor-approvals",
+    urgency: 2, live: true, actions: [{ id: "approve" }, { id: "decline" }]
+  }
+  assert.equal(Policy.isCursorApproval(entry), true)
+  const archived = Policy.fromHistoryRecord(Policy.toHistoryRecord(entry))
+  assert.equal(Policy.isCursorApproval(archived), true)
+  assert.equal(archived.live, false)
+  assert.equal(archived.actions, undefined)
+  assert.equal(Policy.isCursorApproval({ ...entry, groupHint: "" }), false)
+  assert.equal(Policy.isCursorApproval({ ...entry, app: "Editor", desktopEntry: "editor" }), false)
+})
+
 test("Cursor 9 independent approvals stack by default and coalesce only when opted in", () => {
   const now = 1_700_000_000_000
   const pol = Policy.defaultPolicy()

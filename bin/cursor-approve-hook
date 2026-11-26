@@ -3,11 +3,11 @@
 Cursor hook for kudos.notifications:
 When Cursor requests approval for a shell command or MCP tool while Cursor is
 NOT the active Hyprland window, shows an interactive Omarchy notification with
-Approve, Decline, and inline Reply (text push).
+Allow, Reject, and Reject with feedback.
 
 Protocol (Cursor beforeShellExecution / beforeMCPExecution):
   stdin:  JSON with command / tool_name / tool_input / cwd / hook_event_name
-  stdout: {"permission": "allow" | "deny" | "ask", "user_message"?: "..."}
+  stdout: {"permission": "allow" | "deny" | "ask", "user_message"?: "...", "agent_message"?: "..."}
 """
 
 import json
@@ -90,7 +90,6 @@ def main():
                 "--desktop-entry", "cursor",
                 "--icon", "co.anysphere.cursor",
                 "--group", "cursor-approvals",
-                "--urgency", "critical",
                 "--approve",
                 "--decline",
                 "--reply", "Reject with instruction...",
@@ -108,11 +107,13 @@ def main():
     if status == "action":
         if res.get("action") == "approve":
             emit({"permission": "allow"})
-        emit({"permission": "deny", "user_message": "Declined from Omarchy notification."})
+        if res.get("action") == "decline":
+            emit({"permission": "deny", "user_message": "Declined from Omarchy notification."})
+        emit({"permission": "ask"})
     elif status == "reply":
         reply_text = str(res.get("text") or "").strip()
         if reply_text:
-            emit({"permission": "deny", "user_message": reply_text})
+            emit({"permission": "deny", "user_message": reply_text, "agent_message": reply_text})
         emit({"permission": "deny", "user_message": "Declined from Omarchy notification."})
     else:
         # Timeout or dismissed: fail safe and defer back to Cursor's UI
