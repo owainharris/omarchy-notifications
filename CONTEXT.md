@@ -4,28 +4,28 @@ WatchOut is the Omarchy notification center. Users can extend it by installing p
 
 ## Language
 
-**WatchOut plugin**  
+**WatchOut plugin**<br>
 An installed extension that adds features to WatchOut or changes its behavior.
 
-**Plugin package**  
+**Plugin package**<br>
 A file or ZIP imported through WatchOut settings to install a WatchOut plugin.
 
-**Full desktop-account access**  
+**Full desktop-account access**<br>
 The trust granted on installation that lets a WatchOut plugin act with the installing user's desktop-account privileges.
 
-**Tracked contribution**  
+**Tracked contribution**<br>
 A feature, setting, or resource registered through WatchOut and associated with the plugin that owns it.
 
-**Plugin override**  
+**Plugin override**<br>
 A decision from an active WatchOut plugin that takes precedence over a WatchOut setting for a supported behavior.
 
-**Plugin priority**  
+**Plugin priority**<br>
 The user-editable order WatchOut uses when multiple active plugins override the same behavior.
 
-**Plugin UI contribution**  
+**Plugin UI contribution**<br>
 A card, button, panel, or settings field a plugin supplies for WatchOut to render.
 
-**Automatic approval access**  
+**Automatic approval access**<br>
 A per-plugin WatchOut setting allowing it to resolve a live approval through the WatchOut API.
 
 **Package review**
