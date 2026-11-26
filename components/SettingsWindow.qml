@@ -547,7 +547,7 @@ FloatingWindow {
     anchors.fill: parent
     focus: true
 
-    readonly property bool typingInInput: !!(activeFocusItem && activeFocusItem instanceof TextInput)
+    readonly property bool typingInInput: !!(focusScope.Window.activeFocusItem && focusScope.Window.activeFocusItem instanceof TextInput)
 
     Keys.onPressed: function(event) {
       var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
