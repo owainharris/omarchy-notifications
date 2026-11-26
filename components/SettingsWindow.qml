@@ -489,7 +489,8 @@ FloatingWindow {
       scriptName: a.type === "script" ? String(a.name || "") : "",
       url: a.type === "webhook-forward" ? String(a.url || "") : "",
       mappingText: a.type === "webhook-forward" ? JSON.stringify(a.mapping || {}, null, 2) : actDefaultMapping,
-      header: a.type === "webhook-forward" ? String(a.header || "") : ""
+      header: a.type === "webhook-forward" ? String(a.header || "") : "",
+      savedHeader: a.type === "webhook-forward" ? String(a.header || "") : ""
     }
   }
 
@@ -500,7 +501,7 @@ FloatingWindow {
     actFormError = ""
     actSecretInput = ""
     actNewScript = ""
-    actTestState = ""
+    resetActTest()
     actSampleKey = actRecentSamples.length > 0 ? String(actRecentSamples[0].key) : ""
     if (service) service.listActionScripts()
     if (actSkills.length === 0 && !actSkillProbe.running) actSkillProbe.running = true
@@ -523,7 +524,7 @@ FloatingWindow {
     actArmed = ""
     actFormError = ""
     actSecretInput = ""
-    actTestState = ""
+    resetActTest()
   }
 
   function setAct(key, v) {
@@ -532,6 +533,12 @@ FloatingWindow {
     d2[key] = v
     actDraft = d2
     actFormError = ""
+    resetActTest()
+  }
+
+  // Drops any pending test result: it belongs to the draft or sample before the change.
+  function resetActTest() {
+    actTestSeq++
     actTestState = ""
   }
 
@@ -577,7 +584,8 @@ FloatingWindow {
     if (d.source === "webhook") {
       for (var i = 0; i < d.filters.length; i++) {
         var f = d.filters[i]
-        if (String(f.path || "").trim()) filters.push({ path: String(f.path).trim(), op: f.op, value: f.op === "exists" ? "" : String(f.value || "") })
+        if (!String(f.path || "").trim()) return { error: strings.t("actions.error.filterPath") }
+        filters.push({ path: String(f.path).trim(), op: f.op, value: f.op === "exists" ? "" : String(f.value || "") })
       }
     }
     var action
@@ -598,6 +606,8 @@ FloatingWindow {
       if (!/^https?:\/\/[^\s\\{}]+$/i.test(url)) return { error: strings.t("actions.error.url") }
       if (header && !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$))/i.test(url)) return { error: strings.t("actions.error.https") }
       if (header && !/^[A-Za-z0-9-]+$/.test(header)) return { error: strings.t("actions.error.header") }
+      // The runner can't report whether a secret exists, so one is required whenever the header is new.
+      if (header && !d.savedHeader && !actSecretInput) return { error: strings.t("actions.error.secret") }
       var mapping
       try { mapping = JSON.parse(String(d.mappingText || "{}")) } catch (_) { mapping = null }
       if (!mapping || typeof mapping !== "object" || mapping.length !== undefined) return { error: strings.t("actions.error.mapping") }
@@ -632,8 +642,8 @@ FloatingWindow {
     var wasNew = actDraft ? actDraft.isNew : true
     closeActionEditor()
     if (!service || !id || wasNew) return
+    // The secret stays on disk so Undo brings back a rule that still works.
     service.deleteActionRule(id)
-    service.deleteActionSecret(id)
     testAlertNotice = strings.t("actions.notice.deleted")
     noticeTimer.restart()
   }
@@ -704,12 +714,6 @@ FloatingWindow {
     if (t.value) when += " · " + (t.mode === "regex" ? "/" + t.value + "/" : "“" + t.value + "”")
     if (m.filters && m.filters.length) when += " · " + strings.tn("actions.filterCount", m.filters.length).arg(Commons.I18n.formatNumber(m.filters.length))
     return (r.autoRun ? strings.t("actions.trigger.auto") : strings.t("actions.trigger.manual")) + "  ·  " + when + "  →  " + actTypeLabel(r.action ? r.action.type : "")
-  }
-
-  function approvalInstruction(a) {
-    var lines = String(a.prompt || "").split("\n")
-    for (var i = 0; i < lines.length; i++) if (lines[i].indexOf("User instruction: ") === 0) return lines[i].slice(18)
-    return String(a.prompt || "")
   }
 
   function hasUserScript(name) {
@@ -4174,6 +4178,7 @@ FloatingWindow {
                           onClicked: {
                             if (!win.service || !win.actDraft) return
                             win.service.deleteActionSecret(win.actDraft.id)
+                            win.setAct("savedHeader", "")
                             win.actSecretInput = ""
                             win.testAlertNotice = strings.t("actions.notice.secretRemoved")
                             noticeTimer.restart()
@@ -4235,13 +4240,13 @@ FloatingWindow {
                       label: String(modelData.app || "")
                       hint: String(modelData.summary || "")
                       selected: win.actSampleKey === String(modelData.key)
-                      onPicked: { win.actSampleKey = String(modelData.key); win.actTestState = "" }
+                      onPicked: { win.actSampleKey = String(modelData.key); win.resetActTest() }
                     }
                   }
                   PickChip {
                     label: strings.t("actions.test.custom")
                     selected: win.actSampleKey === ""
-                    onPicked: { win.actSampleKey = ""; win.actTestState = "" }
+                    onPicked: { win.actSampleKey = ""; win.resetActTest() }
                   }
                 }
                 Grid {
@@ -4256,14 +4261,14 @@ FloatingWindow {
                     width: customSampleGrid.colW
                     placeholder: strings.t("actions.test.summary")
                     boundText: win.actSampleSummary
-                    onEdited: function(v) { win.actSampleSummary = v; win.actTestState = "" }
+                    onEdited: function(v) { win.actSampleSummary = v; win.resetActTest() }
                     onCommitted: function(v) { win.actSampleSummary = v }
                   }
                   BoundInput {
                     width: customSampleGrid.colW
                     placeholder: strings.t("actions.test.body")
                     boundText: win.actSampleBody
-                    onEdited: function(v) { win.actSampleBody = v; win.actTestState = "" }
+                    onEdited: function(v) { win.actSampleBody = v; win.resetActTest() }
                     onCommitted: function(v) { win.actSampleBody = v }
                   }
                 }

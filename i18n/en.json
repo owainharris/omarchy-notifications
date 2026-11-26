@@ -216,5 +216,7 @@
   "actions.typeShort.ai": "Default AI",
   "actions.typeShort.script": "Script",
   "actions.typeShort.forward": "Forward",
-  "actions.typeShort.clipboard": "Clipboard"
+  "actions.typeShort.clipboard": "Clipboard",
+  "actions.error.filterPath": "Fill in each filter's path, or remove the empty filter.",
+  "actions.error.secret": "Enter the secret for this header. It's stored privately and never shown again."
 }

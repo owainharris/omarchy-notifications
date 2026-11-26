@@ -134,6 +134,13 @@ test('script output limits, display truncation and deadline kill the process gro
   assert.ok(!state || state.split(' ')[2] === 'Z')
 })
 
+test('scripts run with action provenance so notifications they send never re-trigger rules', async t => {
+  const {command,file,run} = await fixture(t)
+  await command(['create-script','origin'])
+  await file('watchout/actions/origin','#!/bin/sh\nprintf \'{"message":"%s"}\' "$WATCHOUT_ORIGIN"\n')
+  assert.equal((await run({type:'script',name:'origin',root:'user'})).message,'action')
+})
+
 test('forward sends mapped JSON with provenance and private secret; reports status only', async t => {
   const {command,dir,run} = await fixture(t)
   const requests = []

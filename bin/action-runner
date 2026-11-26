@@ -42,10 +42,10 @@ function checkedFile(dir, id, mode) {
   fs.closeSync(fd)
   fail('Unsafe file permissions.')
 }
-function child(cmd,args,input,{fd, collect = true} = {}) {
+function child(cmd,args,input,{fd, collect = true, env} = {}) {
   return new Promise((resolve,reject) => {
     const output = collect ? 'pipe' : 'ignore'
-    const proc = spawn(cmd,args,{detached:true,stdio:['pipe',output,output,...(fd === undefined ? [] : [fd])]})
+    const proc = spawn(cmd,args,{detached:true,env,stdio:['pipe',output,output,...(fd === undefined ? [] : [fd])]})
     function abort(message) {
       try { process.kill(-proc.pid,'SIGKILL') } catch {}
       reject(new Error(message))
@@ -91,7 +91,8 @@ const handlers = {
   async script(a,n,envelope) {
     const fd = checkedFile(roots[a.root],a.name,0o700)
     let output
-    try { output = await child('/proc/self/fd/3',[],JSON.stringify(envelope),{fd}) }
+    // Notifications a script sends with omarchy-notify are marked as action output, so they never re-trigger rules.
+    try { output = await child('/proc/self/fd/3',[],JSON.stringify(envelope),{fd, env:{...process.env, WATCHOUT_ORIGIN:'action'}}) }
     finally { fs.closeSync(fd) }
     if (!output.trim()) return
     let r

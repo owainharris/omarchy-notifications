@@ -247,7 +247,8 @@ def add_common_flags(p):
     p.add_argument("--body", dest="body_flag", default=None, help="Notification body text (flag form)")
     p.add_argument("--webhook-id", default="")
     p.add_argument("--action-evidence", default="")
-    p.add_argument("--origin", choices=["action"])
+    p.add_argument("--origin", choices=["action"],
+                   default="action" if os.environ.get("WATCHOUT_ORIGIN") == "action" else None)
     p.add_argument("--app", default="CLI", help="Application name")
     p.add_argument("--page", type=int, choices=range(1, 7))
     p.add_argument("--open-url", default="")

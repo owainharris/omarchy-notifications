@@ -184,9 +184,12 @@ Item {
     regexBusy = true
     actionCommand(["validate-regex"], {pattern:j.pattern,text:j.text}, function(result) {
       if (result.timedOut) {
-        var disabled = Object.assign({},disabledRegex)
-        disabled["r:" + j.id] = true
-        disabledRegex = disabled
+        // A Test run only reports the timeout; it never disables the saved rule.
+        if (!j.test) {
+          var disabled = Object.assign({},disabledRegex)
+          disabled["r:" + j.id] = true
+          disabledRegex = disabled
+        }
         actionError = "Regex timed out for " + j.id
       }
       var cache = Object.assign({},actionRegexCache)
@@ -233,6 +236,7 @@ Item {
     if (job) {
       if (regexJobs.length >= 32) return finish(false)
       actionTestResult = null
+      job.test = true
       job.done = function() { finish(matchEntry(r,sample)) }
       regexJobs.push(job)
       pumpRegex()

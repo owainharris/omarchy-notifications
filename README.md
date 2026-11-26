@@ -62,7 +62,7 @@ It may print one JSON object on stdout, or nothing:
 
 ### Loop protection
 
-An action can't set off another action. Notifications that actions create are marked as theirs and never match a rule, and forwarded webhooks carry an `X-WatchOut-Origin: action` header, so a forward that lands back on one of your own webhooks doesn't trigger anything either. On top of that, at most two actions run at once, 32 can wait in the queue, and automatic runs that hit a cooldown, a minute limit or a full queue are skipped and counted in Settings › Actions.
+An action can't set off another action. Notifications that actions create are marked as theirs and never match a rule, and forwarded webhooks carry an `X-WatchOut-Origin: action` header, so a forward that lands back on one of your own webhooks doesn't trigger anything either. Scripts run with `WATCHOUT_ORIGIN=action` in their environment, and the bundled `omarchy-notify` marks anything it sends from there the same way. On top of that, at most two actions run at once, 32 can wait in the queue, and automatic runs that hit a cooldown, a minute limit or a full queue are skipped and counted in Settings › Actions.
 
 ## Compatibility
 
