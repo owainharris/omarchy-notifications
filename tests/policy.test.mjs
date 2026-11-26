@@ -342,3 +342,42 @@ test("group drill-in cascade uses a 35 ms step, still capped at 8", () => {
   assert.equal(Policy.fanDelay(12, 35), 280)
   assert.equal(Policy.fanDelay(3, -5), 120)
 })
+
+test("scheduled profile mutedPages targets only selected workspaces when non-empty", () => {
+  const pol = Policy.defaultPolicy()
+  pol.profiles[0].enabled = true // Night 22:00 - 07:00
+  pol.profiles[0].mutedPages = [2, 5]
+  const nightTime = new Date(2026, 10, 25, 23, 30, 0).getTime()
+
+  const p2 = Policy.evaluateDelivery({ app: "Slack", desktopEntry: "slack", sourcePage: 2 }, pol, nightTime, true, 1)
+  assert.equal(p2.showBanner, false)
+  assert.equal(p2.playSound, false)
+
+  const p1 = Policy.evaluateDelivery({ app: "Cursor", desktopEntry: "cursor", sourcePage: 1 }, pol, nightTime, true, 1)
+  assert.equal(p1.showBanner, true)
+  assert.equal(p1.playSound, true)
+})
+
+test("resolveWebAppIdentity maps Teams and Outlook Edge PWAs to real app name and icon", () => {
+  const teams = Policy.resolveWebAppIdentity({
+    app: "Microsoft Edge",
+    desktopEntry: "microsoft-edge",
+    icon: "microsoft-edge",
+    sourceHost: "teams.cloud.microsoft",
+    body: "teams.cloud.microsoft\n\nAlex: Are we still on for 3pm?"
+  }, "/home/kudos")
+  assert.equal(teams.app, "Microsoft Teams")
+  assert.equal(teams.desktopEntry, "msedge-ompifgpmddkgmclendfeacglnodjjndh-Default")
+  assert.equal(teams.body, "Alex: Are we still on for 3pm?")
+
+  const outlook = Policy.resolveWebAppIdentity({
+    app: "Microsoft Edge",
+    desktopEntry: "microsoft-edge",
+    icon: "microsoft-edge",
+    sourceHost: "outlook.office.com",
+    body: "outlook.office.com\n\nQ4 Roadmap Review"
+  }, "/home/kudos")
+  assert.equal(outlook.app, "Outlook")
+  assert.equal(outlook.desktopEntry, "msedge-faolnafnngnfdaknnbpnkhgohbobgegn-Default")
+  assert.equal(outlook.body, "Q4 Roadmap Review")
+})

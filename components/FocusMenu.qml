@@ -28,7 +28,7 @@ Rectangle {
 
   implicitHeight: Math.min(Style.space(480), drawerFlick.contentHeight + Style.space(20))
   radius: Math.max(Style.space(10), Style.cornerRadius)
-  color: Util.alpha(textPrimary, 0.05)
+  color: service ? service.cardSurface : Commons.Color.popups.background
   border.width: 1
   border.color: Util.alpha(textPrimary, 0.16)
   clip: true

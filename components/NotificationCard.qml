@@ -79,6 +79,7 @@ Item {
   readonly property bool replyOnly: hasInlineReply && !hasActions
   property bool replyOpen: false
   property string copiedCode: ""
+  property bool copiedAll: false
   property int pressRevision: -1
 
   readonly property color surfaceBg: service ? service.cardSurface : root.themeSurface
@@ -187,9 +188,46 @@ Item {
   function iconSource() {
     var raw = String(entry.icon || "")
     if (Policy.localImagePath(raw)) return Policy.localImageUrl(raw)
-    if (!/^[\w.-]+$/.test(raw)) return ""
-    var resolved = Quickshell.iconPath(raw, true)
-    return resolved ? resolved : ""
+    if (/^[\w.-]+$/.test(raw)) {
+      var direct = Quickshell.iconPath(raw, true)
+      if (direct) return direct
+    }
+    var deKey = String(entry.desktopEntry || "").replace(/\.desktop$/, "").trim()
+    if (deKey) {
+      var de = DesktopEntries.byId(deKey)
+      if (de && de.icon) {
+        if (Policy.localImagePath(de.icon)) return Policy.localImageUrl(de.icon)
+        var fromDe = Quickshell.iconPath(de.icon, true)
+        if (fromDe) return fromDe
+      }
+      var byDe = Quickshell.iconPath(deKey, true)
+      if (byDe) return byDe
+    }
+    var appSlug = Policy.normalizeAppKey("", entry.app)
+    if (appSlug && appSlug !== "system") {
+      var byApp = Quickshell.iconPath(appSlug, true)
+      if (byApp) return byApp
+    }
+    return ""
+  }
+
+  function copyNotificationText() {
+    var parts = []
+    if (entry.summary) parts.push(String(entry.summary))
+    if (entry.body) parts.push(String(entry.body))
+    var text = parts.join("\n").trim()
+    if (!text) return
+    if (root.service && typeof root.service.copyText === "function") {
+      root.service.copyText(text)
+    }
+    root.copiedAll = true
+    copyAllTimer.restart()
+  }
+
+  Timer {
+    id: copyAllTimer
+    interval: 1400
+    onTriggered: root.copiedAll = false
   }
 
   function appInitial() {
@@ -272,6 +310,10 @@ Item {
       onClicked: function(mouse) {
         if (mouse.button !== Qt.LeftButton) return
         if (root.pressRevision !== Number(entry.revision || 0)) return
+        if (!root.showStackHint && root.service && root.service.clickToCopy) {
+          root.copyNotificationText()
+          return
+        }
         root.cardClicked()
       }
     }
@@ -988,6 +1030,13 @@ Item {
           enabled: root.hot
           visible: opacity > 0
           Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+          Pill {
+            glyph: root.copiedAll ? "\u{f012c}" : "\u{f018f}" // md-check / md-content-copy
+            label: root.copiedAll ? "Copied" : "Copy"
+            tinted: root.copiedAll
+            iconOnly: !pillArea.labelled
+            onHit: root.copyNotificationText()
+          }
           Pill {
             visible: root.allowSnooze
             glyph: "\u{f068e}" // md-alarm-snooze

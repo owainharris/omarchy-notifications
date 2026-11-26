@@ -34,6 +34,7 @@ Panel {
   readonly property int bannerDurationMs: svc && svc.policy.general.bannerDurationMs !== undefined ? svc.policy.general.bannerDurationMs : setting("bannerDurationMs", 7000)
   readonly property bool keepBannersUntilActed: svc && svc.policy.general.keepBannersUntilActed !== undefined ? svc.policy.general.keepBannersUntilActed : setting("keepBannersUntilActed", false)
   readonly property bool showBody: svc && svc.policy.general.showBody !== undefined ? svc.policy.general.showBody : setting("showBody", true)
+  readonly property bool clickToCopy: svc && svc.policy.general.clickToCopy !== undefined ? svc.policy.general.clickToCopy : setting("clickToCopy", false)
   readonly property bool showMediaThumbnails: svc && svc.policy.general.showMediaThumbnails !== undefined ? svc.policy.general.showMediaThumbnails : setting("showMediaThumbnails", true)
 
   Commons.Translations {
@@ -62,6 +63,7 @@ Panel {
     svc.bannerDurationMs = Policy.clampBannerDuration(bannerDurationMs)
     svc.keepBannersUntilActed = keepBannersUntilActed
     svc.showBody = showBody
+    svc.clickToCopy = clickToCopy
     svc.showMediaThumbnails = showMediaThumbnails
   }
 
@@ -72,6 +74,7 @@ Panel {
   onBannerDurationMsChanged: pushSettings()
   onKeepBannersUntilActedChanged: pushSettings()
   onShowBodyChanged: pushSettings()
+  onClickToCopyChanged: pushSettings()
   onShowMediaThumbnailsChanged: pushSettings()
 
   Timer {

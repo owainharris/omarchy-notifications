@@ -37,6 +37,7 @@ Item {
   property int bannerDurationMs: 7000
   property bool keepBannersUntilActed: false
   property bool showBody: true
+  property bool clickToCopy: false
   property bool showMediaThumbnails: true
   readonly property string thumbDir: (Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache") + "/kudos-notifications/thumbs"
   property var thumbPending: ({})
@@ -617,6 +618,9 @@ Item {
 
     var img = Policy.classifyImage(String(notification.image || ""))
     entry.sourceHost = Policy.sourceHost(String(notification.body || ""))
+    entry = Policy.resolveWebAppIdentity(entry, Quickshell.env("HOME"))
+    appKey = Policy.normalizeAppKey(entry.desktopEntry, entry.app)
+    if (!entry.sourcePage) entry.sourcePage = resolveAppPage(entry.desktopEntry, entry.app)
     entry.category = String(hints.category || "")
     entry.mediaHint = !!hints["omarchy-media"]
     entry.isMedia = Policy.classifyMedia(entry)
@@ -823,6 +827,12 @@ Item {
           return
         }
       }
+    }
+    var de = String(entry.desktopEntry || "").trim()
+    var pwaMatch = /^(?:msedge|chrome)-([a-z0-9]+)-Default$/i.exec(de)
+    if (pwaMatch) {
+      Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "class:(?i)crx__" + pwaMatch[1]])
+      return
     }
     var target = String(entry.desktopEntry || entry.app || "").trim().toLowerCase()
     if (target) {

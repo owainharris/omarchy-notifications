@@ -1,4 +1,4 @@
-import QtQuick
+import QtQuick 6.11
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import Quickshell.Io
@@ -591,6 +591,11 @@ Item {
               title: view.mediaLabel
               dim: !view.panelRoot.showBody
               PillToggle { label: parent.parent.title; enabled: view.panelRoot.showBody; checked: view.panelRoot.showMediaThumbnails; onToggled: function(v) { view.generalField("showMediaThumbnails", v) } }
+            }
+            SettingRow {
+              title: "Click notification to copy"
+              subtitle: "Copy title and body instead of focusing the app"
+              PillToggle { label: parent.parent.title; checked: view.panelRoot.clickToCopy; onToggled: function(v) { view.generalField("clickToCopy", v) } }
             }
             SettingRow {
               title: "Keep until closed or acted on"
@@ -1431,6 +1436,7 @@ Item {
       readonly property bool isNew: !view.service.policy.profiles.some(function(x) { return x.id === editor.p.id })
       property var days: (p.days || []).slice()
       property var apps: (p.allowApps || []).slice()
+      property var pages: (p.mutedPages || []).slice()
       readonly property bool valid: nameField.text.trim().length > 0 && Policy.parseMinutes(start.text) >= 0 && Policy.parseMinutes(end.text) >= 0 && start.text !== end.text
       readonly property string summary: {
         var names = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]
@@ -1453,7 +1459,7 @@ Item {
         if (!valid) return
         var pending = appInput.text.trim()
         if (pending) addApp(pending)
-        view.service.upsertProfile(Object.assign({}, view.draft, {name:nameField.text.trim(),days:days.slice().sort(),start:start.text,end:end.text,priority:priority.value,muteBanners:popups.checked,muteSound:sound.checked,allowApps:apps.slice()}))
+        view.service.upsertProfile(Object.assign({}, view.draft, {name:nameField.text.trim(),days:days.slice().sort(),start:start.text,end:end.text,priority:priority.value,muteBanners:popups.checked,muteSound:sound.checked,allowApps:apps.slice(),mutedPages:pages.slice().sort()}))
         view.draft = null
       }
 
@@ -1621,6 +1627,65 @@ Item {
                 }
               }
             }
+          }
+        }
+        Item {
+          width: parent.width
+          height: profPagesCol.implicitHeight + Style.space(20)
+          Hairline {}
+          Column {
+            id: profPagesCol
+            x: view.inset
+            y: Style.space(10)
+            width: parent.width - 2 * view.inset
+            spacing: Style.space(6)
+            Item {
+              width: parent.width
+              height: Style.space(16)
+              FieldLabel { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "Workspaces to mute" }
+              Caption {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: editor.pages.length === 0 ? "All workspaces" : (editor.pages.length + " selected")
+                color: editor.pages.length > 0 ? view.accent : view.muted
+              }
+            }
+            Row {
+              id: profPageRow
+              width: parent.width
+              spacing: Style.space(5)
+              Repeater {
+                model: 6
+                Rectangle {
+                  id: pChip
+                  required property int index
+                  readonly property int pageNum: index + 1
+                  readonly property bool on: editor.pages.indexOf(pageNum) >= 0
+                  width: (profPageRow.width - 5 * profPageRow.spacing) / 6
+                  height: Style.space(26)
+                  radius: height / 2
+                  color: on ? Util.alpha(view.danger, 0.16) : Util.alpha(view.ink, pHover.hovered ? 0.08 : 0.03)
+                  border.width: 1
+                  border.color: on ? Util.alpha(view.danger, 0.5) : view.edge
+                  Label2 {
+                    anchors.centerIn: parent
+                    text: (pChip.on ? "• " : "") + "P" + pChip.pageNum
+                    font.pixelSize: Style.font.bodySmall
+                    font.weight: pChip.on ? Font.DemiBold : Font.Normal
+                    color: pChip.on ? view.danger : view.muted
+                  }
+                  HoverHandler { id: pHover; cursorShape: Qt.PointingHandCursor }
+                  TapHandler {
+                    onTapped: {
+                      var next = editor.pages.filter(function(n) { return n !== pChip.pageNum })
+                      if (!pChip.on) next.push(pChip.pageNum)
+                      editor.pages = next
+                    }
+                  }
+                }
+              }
+            }
+            Caption { width: parent.width; text: "Leave all unselected to apply this profile to every workspace." }
           }
         }
         Item {
