@@ -1,0 +1,14 @@
+{
+  "id": "example.build-desk",
+  "name": "Build Desk",
+  "version": "1.0.0",
+  "api": 1,
+  "entrypoint": "main.lua",
+  "rules": [
+    {"match":{"appKey":"fixture-build"},"decide":{"coalesce":"latest","banner":true}},
+    {"match":{"appKey":"fixture-player"},"decide":{"banner":true}}
+  ],
+  "commands": [{"id":"last","label":"Show last result"}],
+  "settings": [{"id":"title","type":"text","label":"Result title","default":"Build result"}],
+  "views": [{"id":"build","type":"panel","label":"Build Desk","command":"last","asset":"assets/build.png"}]
+}

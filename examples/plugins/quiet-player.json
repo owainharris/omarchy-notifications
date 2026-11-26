@@ -1,0 +1,7 @@
+{
+  "id": "example.quiet-player",
+  "name": "Quiet Player",
+  "version": "1.0.0",
+  "api": 1,
+  "rules": [{"match":{"appKey":"fixture-player"},"decide":{"banner":false,"sound":false}}]
+}
