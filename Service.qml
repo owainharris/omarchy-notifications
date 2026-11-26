@@ -79,6 +79,7 @@ Item {
     var s = String(tab || "general").trim().toLowerCase()
     if (s === "focus" || s === "workspaces" || s === "profiles") return "focus"
     if (s === "apps" || s === "rules") return "apps"
+    if (s === "webhooks" || s === "webhook" || s === "hooks") return "webhooks"
     if (s === "appearance" || s === "design" || s === "layout") return "appearance"
     if (s === "shortcuts" || s === "keys") return "shortcuts"
     return "general"
@@ -95,6 +96,7 @@ Item {
 
   function pushPolicyUndo() {
     var snap = JSON.parse(JSON.stringify(policy))
+    delete snap.webhooks
     var stack = policyUndoStack.slice(-19)
     stack.push(snap)
     policyUndoStack = stack
@@ -105,6 +107,7 @@ Item {
     var stack = policyUndoStack.slice()
     var prev = stack.pop()
     policyUndoStack = stack
+    prev.webhooks = policy.webhooks
     policy = Policy.normalizePolicy(prev)
     nowTick = Date.now()
     savePolicy()
@@ -133,6 +136,169 @@ Item {
     (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
     + "/kudos-notifications"
   readonly property string policyPath: stateDir + "/policy.json"
+  readonly property bool webhooksEnabled: policy.webhooks.enabled
+  property var webhookStatus: ({ enabled: false, socketActive: false, serviceActive: false, port: 8787,
+                                tailscaleHost: "", funnelActive: false, suggestedBaseUrl: "http://127.0.0.1:8787" })
+  property var webhookStats: ({})
+  function applyWebhookStats(next) {
+    for (var hook of next.webhooks.items) {
+      var stats = webhookStats[hook.id]
+      if (stats && Number.isFinite(stats.deliveryCount)) {
+        hook.deliveryCount = stats.deliveryCount
+        hook.lastReceivedAt = stats.lastReceivedAt
+      }
+    }
+    return next
+  }
+  property string webhookError: ""
+  readonly property string webhookCtl: decodeURIComponent(Qt.resolvedUrl("bin/webhook-ctl").toString().replace(/^file:\/\//, ""))
+  property var webhookJobs: []
+  property var webhookJob: null
+  property bool webhookExited: false
+  property bool webhookStdoutDone: false
+  property int webhookExitCode: 0
+
+  function finishWebhookJobIfReady() {
+    if (!webhookJob || !webhookExited || !webhookStdoutDone) return
+    var job = webhookJob
+    var code = webhookExitCode
+    var result = null
+    try { result = JSON.parse(webhookOutput.text) } catch (e) {}
+    if (code !== 0) service.webhookError = "Webhook " + job.args[0] + " failed"
+    webhookJob = null
+    webhookExited = false
+    webhookStdoutDone = false
+    if (job.done) job.done(code === 0, result)
+    Qt.callLater(service.nextWebhookJob)
+  }
+
+  Process {
+    id: webhookControl
+    stdout: StdioCollector {
+      id: webhookOutput
+      waitForEnd: true
+      onStreamFinished: {
+        service.webhookStdoutDone = true
+        service.finishWebhookJobIfReady()
+      }
+    }
+    onStarted: {
+      service.webhookExited = false
+      service.webhookStdoutDone = false
+      if (stdinEnabled && service.webhookJob) {
+        write(service.webhookJob.input)
+        service.webhookJob.input = ""
+        stdinEnabled = false
+      }
+    }
+    onExited: function(code) {
+      service.webhookExitCode = code
+      service.webhookExited = true
+      service.finishWebhookJobIfReady()
+    }
+  }
+  function webhookCommand(args, input, done) {
+    webhookJobs.push({ args: args, input: input, done: done })
+    nextWebhookJob()
+  }
+  function nextWebhookJob() {
+    if (webhookJob || !webhookJobs.length) return
+    webhookJob = webhookJobs.shift()
+    webhookExited = false
+    webhookStdoutDone = false
+    webhookControl.command = [webhookCtl].concat(webhookJob.args)
+    webhookControl.stdinEnabled = webhookJob.input !== undefined
+    webhookControl.running = true
+  }
+  function refreshWebhookStatus() {
+    webhookCommand(["status"], undefined, function(ok, result) { if (ok && result) webhookStatus = result })
+  }
+  function setWebhookBaseUrl(rawUrl) {
+    var trimmed = String(rawUrl || "").trim().replace(/\/+$/, "")
+    if (trimmed && (!/^https?:\/\/[^\s'"\\]+$/i.test(trimmed))) {
+      webhookError = "Base URL must start with http:// or https:// with no spaces or quotes"
+      return false
+    }
+    webhookError = ""
+    var next = Policy.normalizePolicy(policy)
+    next.webhooks.baseUrl = trimmed
+    policy = next
+    savePolicy()
+    return true
+  }
+  function readWebhookSampleAsync(id, cb) {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(id || ""))) { if (cb) cb(null); return }
+    webhookCommand(["sample", id], undefined, function(ok, result) { if (cb) cb(ok ? result : null) })
+  }
+  function hasWebhookSecret(id, cb) {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(id || ""))) { if (cb) cb(false); return }
+    webhookCommand(["secret-has", id], undefined, function(ok, result) { if (cb) cb(ok && result === true) })
+  }
+  function setWebhooksEnabled(on) {
+    webhookError = ""
+    webhookCommand(on ? ["enable", "--port", String(policy.webhooks.port)] : ["disable"], undefined, function(ok) {
+      if (ok) {
+        var next = Policy.normalizePolicy(policy)
+        next.webhooks.enabled = !!on
+        policy = next
+        savePolicy()
+      }
+      refreshWebhookStatus()
+    })
+  }
+  FileView { id: webhookSampleFile; blockLoading: true; blockAllReads: true; printErrors: false }
+  FileView {
+    id: webhookStatsFile
+    path: service.stateDir + "/webhook-stats.json"
+    printErrors: false
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        service.webhookStats = JSON.parse(text())
+        service.policy = service.applyWebhookStats(Policy.normalizePolicy(service.policy))
+      } catch (e) {}
+    }
+  }
+  function readWebhookSample(id) {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) return null
+    webhookSampleFile.path = stateDir + "/webhook-samples/" + id + ".json"
+    webhookSampleFile.reload()
+    try { return JSON.parse(webhookSampleFile.text()) } catch (e) { return null }
+  }
+  function upsertWebhook(item) {
+    var next = Policy.normalizePolicy(policy)
+    var items = next.webhooks.items
+    var idx = items.findIndex(function(h) { return h.id === item.id })
+    var merged = Object.assign({}, idx >= 0 ? items[idx] : {}, item)
+    if (!merged.id) merged.id = "hook-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10)
+    var hook = Policy.normalizeWebhook(merged)
+    if (!hook) return
+    if (idx >= 0) items[idx] = hook
+    else items.push(hook)
+    policy = next
+    savePolicy()
+    if (!hook.token) rotateWebhookToken(hook.id)
+    return hook.id
+  }
+  function rotateWebhookToken(id) {
+    webhookCommand(["token"], undefined, function(ok, token) {
+      if (ok && token && policy.webhooks.items.some(function(h) { return h.id === id }))
+        upsertWebhook({id: id, token: token})
+    })
+  }
+  function deleteWebhook(id) {
+    var next = Policy.normalizePolicy(policy)
+    next.webhooks.items = next.webhooks.items.filter(function(h) { return h.id !== id })
+    policy = next
+    savePolicy()
+    webhookCommand(["secret-delete", id])
+  }
+  function startWebhookCapture(id) { webhookCommand(["capture", id]) }
+  function setWebhookSecret(id, secret) {
+    if (secret) webhookCommand(["secret-set", id], secret)
+    else webhookCommand(["secret-delete", id])
+  }
   readonly property string historyPath: stateDir + "/history.jsonl"
   readonly property string workspaceStatePath: stateDir + "/workspace-unread.json"
   readonly property string shortcutsHelper:
@@ -348,7 +514,7 @@ Item {
     watchChanges: false
     onLoaded: {
       try {
-        service.policy = Policy.normalizePolicy(JSON.parse(text()))
+        service.policy = service.applyWebhookStats(Policy.normalizePolicy(JSON.parse(text())))
       } catch (e) {
         service.policy = Policy.defaultPolicy()
       }

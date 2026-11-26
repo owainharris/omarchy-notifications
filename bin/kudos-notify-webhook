@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+'use strict'
+const http = require('node:http')
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const crypto = require('node:crypto')
+const execFile = require('node:util').promisify(require('node:child_process').execFile)
+const { normalizePolicy } = require('../lib/Policy')
+const engine = require('../lib/WebhookEngine')
+
+const state = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'kudos-notifications')
+const bodyLimit = 65536
+const globalLimit = engine.rateLimiter(120, 60000)
+const unauthLimit = engine.rateLimiter(60, 60000)
+const hookLimit = engine.rateLimiter(20, 60000)
+
+function read(file, fallback, strict = false) {
+  try { return JSON.parse(fs.readFileSync(path.join(state, file), 'utf8')) }
+  catch (error) {
+    if (error.code === 'ENOENT' || (!strict && error instanceof SyntaxError)) return fallback
+    throw error
+  }
+}
+function write(file, value) {
+  const dest = path.join(state, file)
+  fs.mkdirSync(path.dirname(dest), {recursive: true, mode: 0o700})
+  const tmp = dest + '.' + crypto.randomUUID()
+  fs.writeFileSync(tmp, JSON.stringify(value), {mode: 0o600, flag: 'wx'})
+  fs.renameSync(tmp, dest)
+}
+function respond(res, status, payload = {}) {
+  if (res.headersSent || res.writableEnded) return
+  res.writeHead(status, {'Content-Type': 'application/json', Connection: 'close'})
+  res.end(JSON.stringify(payload))
+}
+async function dispatch(item, ctx) {
+  const mapped = Object.fromEntries(Object.entries(item.mapping).map(([key, tpl]) => [key, engine.renderTemplate(tpl, ctx)]))
+  const name = engine.renderTemplate(item.name, {})
+  const urgency = ['critical','low'].includes(mapped.urgency) ? mapped.urgency : 'normal'
+  const args = ['send', '--app=' + (mapped.app || name), '--urgency=' + urgency, '--group=' + mapped.groupKey]
+  const url = engine.safeUrl(mapped.url)
+  if (url) args.push('--open-url=' + url)
+  if (/^P?[1-6]$/i.test(mapped.workspace)) args.push('--page=' + mapped.workspace.slice(-1))
+  if (/^[a-z0-9_-][\w.-]{0,127}$/i.test(mapped.icon)) args.push('--icon=' + mapped.icon)
+  args.push('--', mapped.summary || name, mapped.body)
+  await execFile(path.join(__dirname, 'omarchy-notify'), args, {timeout: 6000})
+}
+async function handle(req, res) {
+  if (req.method !== 'POST') return respond(res, 405)
+  const match = /^\/hooks\/([A-Za-z0-9_-]+)(?:\?([^#]*))?$/.exec(req.url)
+  if (!match) {
+    if (!unauthLimit('unauth')) return respond(res, 429)
+    return respond(res, 404)
+  }
+  const config = normalizePolicy(read('policy.json', {}, true)).webhooks
+  let item
+  for (const candidate of config.items)
+    if (engine.equal(match[1], candidate.token) && candidate.enabled) item = candidate
+  if (!config.enabled || !item) {
+    if (!unauthLimit('unauth')) return respond(res, 429)
+    return respond(res, 404)
+  }
+  if (!globalLimit('all') || !hookLimit(item.id)) return respond(res, 429)
+  if (Number(req.headers['content-length']) > bodyLimit) return respond(res, 413)
+  const chunks = []
+  let size = 0
+  for await (const chunk of req.iterator({destroyOnReturn: false})) {
+    size += chunk.length
+    if (size > bodyLimit) { respond(res, 413); res.once('finish', () => req.destroy()); return }
+    chunks.push(chunk)
+  }
+  const bytes = Buffer.concat(chunks)
+  const secrets = item.authMode === 'none' ? {} : read('webhook-secrets.json', {})
+  if (!engine.verifyAuth(item, secrets[item.id], req.headers, bytes)) return respond(res, 401)
+  const raw = bytes.toString('utf8')
+  let body
+  try {
+    body = /^application\/x-www-form-urlencoded\b/i.test(req.headers['content-type'])
+      ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw || '{}')
+  } catch { return respond(res, 400) }
+  const ctx = {headers: engine.safeHeaders(req.headers, item), query: Object.fromEntries(new URLSearchParams(match[2])), body}
+  const capture = read('webhook-capture.json', {})
+  if (capture.id === item.id && capture.expiresAt > Date.now()) {
+    const file = 'webhook-samples/' + item.id + '.json'
+    if (read(file, {})?.requestId !== capture.requestId) {
+      write(file, {requestId: capture.requestId, fields: engine.flattenPayload(ctx),
+        rawPreview: raw.slice(0, 4096), capturedAt: Date.now()})
+      return respond(res, 200, {captured: true})
+    }
+  }
+  if (!engine.evaluateFilters(item.filters, ctx)) return respond(res, 200, {filtered: true})
+  await dispatch(item, ctx)
+  const stats = Object.assign(Object.create(null), read('webhook-stats.json', {}))
+  stats[item.id] = {lastReceivedAt: Date.now(), deliveryCount: (stats[item.id]?.deliveryCount || 0) + 1}
+  write('webhook-stats.json', stats)
+  respond(res, 200, {delivered: true})
+}
+
+const activated = process.env.LISTEN_FDS === '1' && Number(process.env.LISTEN_PID) === process.pid
+const standalone = process.argv.length === 4 && process.argv[2] === '--port'
+if (!activated && !standalone) process.exit(2)
+let idle
+function resetIdle() {
+  if (!activated) return
+  clearTimeout(idle)
+  idle = setTimeout(() => { server.close(); server.closeIdleConnections?.() }, 60000)
+}
+const server = http.createServer({requestTimeout: 10000, headersTimeout: 10000, connectionsCheckingInterval: 1000}, (req, res) => {
+  resetIdle()
+  res.on('finish', resetIdle)
+  handle(req, res).catch(() => respond(res, 500))
+})
+server.setTimeout(10000)
+server.maxConnections = 64
+// Node's default clientError handler can log parser diagnostics for malformed traffic.
+server.on('clientError', (_, socket) => socket.destroy())
+server.listen(activated ? {fd: 3} : {host: '127.0.0.1', port: Number(process.argv[3])}, () => {
+  if (standalone) console.log(server.address().port)
+  resetIdle()
+})
