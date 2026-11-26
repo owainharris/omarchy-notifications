@@ -91,18 +91,6 @@ Panel {
   property bool settingsOpen: false
   property int settingsTab: 0
 
-  // Opens the center straight on a settings tab: general, profiles or design.
-  ShellIpc {
-    target: "kudos.notifications.settings"
-    function open(tab: string): string {
-      var i = ["general", "profiles", "design"].indexOf(String(tab || "").toLowerCase())
-      root.settingsTab = Math.max(0, i)
-      root.open()
-      root.settingsOpen = true
-      return "ok"
-    }
-    function close(): string { root.close(); return "ok" }
-  }
   // Drives the drawer's group drill-in from scripts and tests: focusGroup takes a
   // group key or an app name ("ghostty"), back returns to the overview.
   ShellIpc {
@@ -596,30 +584,16 @@ Panel {
         // instruction, snooze minutes); the drawer never handles them.
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) return
         if (event.key === Qt.Key_Escape) {
-          if (root.settingsOpen) { root.settingsOpen = false; event.accepted = true; return }
           if (root.focusDrawerOpen) { root.focusDrawerOpen = false; event.accepted = true; return }
           if (root.searching) { root.searching = false; root.searchQuery = ""; event.accepted = true; return }
           if (root.confirmClearPending) { root.confirmClearPending = false; event.accepted = true; return }
           if (root.focusedGroupKey) { root.unfocusGroup(); event.accepted = true; return }
           root.close()
           event.accepted = true
-        } else if (event.text === "/" && !root.searching && !root.settingsOpen) {
+        } else if (event.text === "/" && !root.searching) {
           root.searching = true
           Qt.callLater(function() { searchInput.forceActiveFocus() })
           event.accepted = true
-        }
-      }
-
-      Loader {
-        width: parent.width
-        active: root.settingsOpen && !!root.svc
-        visible: active
-        sourceComponent: SettingsView {
-          service: root.svc
-          panelRoot: root
-          mediaLabel: strings.t("settings.mediaThumbnails")
-          height: Math.min(Style.space(780), panel.usableCardHeight - panel.verticalContentInset)
-          onBack: { root.settingsOpen = false; panelCol.forceActiveFocus() }
         }
       }
 
@@ -652,7 +626,7 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(6)
             RoundBtn { glyph: "\u{f0349}"; label: "Search"; on: root.searching; onHit: root.toggleSearch() }
-            RoundBtn { glyph: "\u{f08bb}"; label: "Settings"; onHit: root.settingsOpen = true }
+            RoundBtn { glyph: "\u{f08bb}"; label: "Settings"; onHit: { root.close(); if (root.svc) root.svc.openSettings("general") } }
           }
         }
 
@@ -727,7 +701,7 @@ Panel {
             spacing: Style.space(5)
             ScopeSeg { compact: true }
             RoundBtn { width: Style.space(28); glyph: "\u{f0349}"; label: "Search"; on: root.searching; onHit: root.toggleSearch() }
-            RoundBtn { width: Style.space(28); glyph: "\u{f08bb}"; label: "Settings"; onHit: root.settingsOpen = true }
+            RoundBtn { width: Style.space(28); glyph: "\u{f08bb}"; label: "Settings"; onHit: { root.close(); if (root.svc) root.svc.openSettings("general") } }
             GhostPill {
               visible: root.entries.length > 0
               pad: Style.space(18)

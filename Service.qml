@@ -70,6 +70,57 @@ Item {
   property var entries: []          // newest-first lightweight display records
   property var banners: []          // currently visible toast banner keys (max 3)
   property var policy: Policy.defaultPolicy()
+  property var policyUndoStack: []
+  readonly property bool canUndoPolicy: policyUndoStack.length > 0
+  property bool settingsWindowOpen: false
+  property string settingsPane: "general"
+
+  function normalizeSettingsPane(tab) {
+    var s = String(tab || "general").trim().toLowerCase()
+    if (s === "focus" || s === "workspaces" || s === "profiles") return "focus"
+    if (s === "apps" || s === "rules") return "apps"
+    if (s === "appearance" || s === "design" || s === "layout") return "appearance"
+    if (s === "shortcuts" || s === "keys") return "shortcuts"
+    return "general"
+  }
+
+  function openSettings(tab) {
+    settingsPane = normalizeSettingsPane(tab)
+    settingsWindowOpen = true
+  }
+
+  function closeSettings() {
+    settingsWindowOpen = false
+  }
+
+  function pushPolicyUndo() {
+    var snap = JSON.parse(JSON.stringify(policy))
+    var stack = policyUndoStack.slice(-19)
+    stack.push(snap)
+    policyUndoStack = stack
+  }
+
+  function undoPolicy() {
+    if (!policyUndoStack || policyUndoStack.length === 0) return false
+    var stack = policyUndoStack.slice()
+    var prev = stack.pop()
+    policyUndoStack = stack
+    policy = Policy.normalizePolicy(prev)
+    nowTick = Date.now()
+    savePolicy()
+    syncWorkspaceState()
+    return true
+  }
+
+  function sendTestAlert() {
+    Quickshell.execDetached([
+      "notify-send",
+      "-a", "Notifications",
+      "-u", "normal",
+      "Test alert",
+      "Popups, sound, workspace badges, and theme preview are active."
+    ])
+  }
   property double lastSeen: 0
   property double nowTick: Date.now()
   property int keySeed: 0
@@ -147,6 +198,7 @@ Item {
   }
 
   function setCurrentPageOnly(enabled) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next.workspace.currentPageOnly = !!enabled
     policy = next
@@ -157,6 +209,7 @@ Item {
   function toggleMutedPage(page) {
     var p = Number(page)
     if (!Number.isInteger(p) || p < 1 || p > 6) return
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     var idx = next.workspace.mutedPages.indexOf(p)
     if (idx >= 0) next.workspace.mutedPages.splice(idx, 1)
@@ -168,6 +221,7 @@ Item {
   }
 
   function setShowOnSwitcher(enabled) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next.workspace.showOnSwitcher = !!enabled
     policy = next
@@ -176,6 +230,7 @@ Item {
   }
 
   function setWorkspaceBadgeStyle(styleName) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next.workspace.badgeStyle = ["Dot", "Count", "Glow", "Ring"].indexOf(styleName) >= 0 ? styleName : "Dot"
     policy = next
@@ -357,7 +412,12 @@ Item {
 
   function shortcutsSignature(pol) {
     var sc = pol && pol.shortcuts ? pol.shortcuts : {}
-    var pr = pol && Array.isArray(pol.profiles) ? pol.profiles.map(function(p) { return p.id + "=" + (p.shortcut || "") }) : []
+    var pr = []
+    if (pol && pol.profiles && pol.profiles.length !== undefined) {
+      for (var i = 0; i < pol.profiles.length; i++) {
+        pr.push(String(pol.profiles[i].id || "") + "=" + String(pol.profiles[i].shortcut || ""))
+      }
+    }
     return JSON.stringify([sc.muteAll || "", sc.muteWorkspace || "", pr])
   }
 
@@ -369,6 +429,7 @@ Item {
   }
 
   function setShortcut(kind, combo) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     if (kind === "muteAll" || kind === "muteWorkspace") {
       next.shortcuts[kind] = Policy.normalizeShortcut(combo)
@@ -468,6 +529,7 @@ Item {
   }
 
   function toggleGlobalAllowApp(appKey) {
+    pushPolicyUndo()
     var ak = Policy.normalizeAppKey(appKey, appKey)
     var next = Policy.normalizePolicy(policy)
     var idx = next.globalMute.allowApps.indexOf(ak)
@@ -478,6 +540,7 @@ Item {
   }
 
   function setAppMute(appKey, appName, muteBanners, muteSound, durationPreset) {
+    pushPolicyUndo()
     var now = Date.now()
     var ak = Policy.normalizeAppKey(appKey, appName)
     var next = Policy.normalizePolicy(policy)
@@ -493,6 +556,7 @@ Item {
   }
 
   function setAppCoalesce(appKey, appName, mode) {
+    pushPolicyUndo()
     var ak = Policy.normalizeAppKey(appKey, appName)
     var next = Policy.normalizePolicy(policy)
     var cur = next.apps[ak] || { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
@@ -504,6 +568,7 @@ Item {
   }
 
   function toggleProfile(profileId) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     for (var i = 0; i < next.profiles.length; i++) {
       if (next.profiles[i].id === profileId) {
@@ -517,12 +582,14 @@ Item {
   }
 
   function commitProfile(id, replacement) {
+    pushPolicyUndo()
     policy = Policy.changeProfile(policy, id, replacement)
     nowTick = Date.now()
     savePolicy()
   }
   function upsertProfile(p) { commitProfile(p.id, p) }
   function put(section, patch) {
+    pushPolicyUndo()
     var next = Policy.normalizePolicy(policy)
     next[section] = Object.assign({}, next[section], patch)
     policy = Policy.normalizePolicy(next)
@@ -1099,6 +1166,27 @@ Item {
         dnd: service.doNotDisturb,
         status: service.statusSummary
       })
+    }
+  }
+
+  // Standalone Settings Window (one shared FloatingWindow across all monitors)
+  LazyLoader {
+    id: settingsWindowLoader
+    active: service.settingsWindowOpen
+    component: SettingsWindow {
+      service: rootService
+    }
+  }
+
+  ShellIpc {
+    target: "kudos.notifications.settings"
+    function open(tab: string): string {
+      service.openSettings(tab)
+      return "ok"
+    }
+    function close(): string {
+      service.closeSettings()
+      return "ok"
     }
   }
 
