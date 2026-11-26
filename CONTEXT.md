@@ -28,11 +28,15 @@ A card, button, panel, or settings field a plugin supplies for WatchOut to rende
 **Automatic approval access**  
 A per-plugin WatchOut setting allowing it to resolve a live approval through the WatchOut API.
 
+**Package review**
+An optional pre-install inspection of the staged plugin package by the user or their chosen AI reviewer.
+
 ## Relationships
 
 - Installing a **Plugin package** creates a **WatchOut plugin**.
 - Every installed **WatchOut plugin** receives **Full desktop-account access**.
-- WatchOut settings communicate that trust before installation.
+- WatchOut settings communicate that trust before installation and offer **Package review** of the exact bytes staged for installation.
+- A **WatchOut plugin** can implement a complete workflow by combining supported WatchOut and Omarchy integrations with direct desktop-account access.
 - Active plugins may apply **Plugin overrides** by default. For example, an override can show a banner that a WatchOut Focus setting would otherwise silence.
 - For each overridable behavior, the first active plugin in **Plugin priority** that supplies a decision wins. New plugins start at the bottom.
 - In the first release, a **WatchOut plugin** extends the WatchOut interface through **Plugin UI contributions**, which WatchOut renders and tracks.
