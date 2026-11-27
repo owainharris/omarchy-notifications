@@ -212,6 +212,50 @@ ShellRoot {
         // The row's own × button.
         var row = root.find(sw.contentItem, function(i) { return i.appKey === "my backup script" && i.removable !== undefined })
         root.find(row, function(i) { return i.objectName === "appRemove" }).clicked()
+        root.stage = 741
+        return
+      }
+      case 741: {
+        // Installed apps subsections: every installed app lands in exactly one group,
+        // folding a group animates its body to zero height, and filtering unfolds matches.
+        var groups = sw.installedAppGroups
+        var groupTotal = 0
+        for (var gi = 0; gi < groups.length; gi++) groupTotal += groups[gi].apps.length
+        root.report.apps.groupCount = groups.length
+        root.report.apps.groupTotal = groupTotal
+        root.report.apps.groupIds = groups.map(function(g) { return g.id })
+        if (groups.length > 0) {
+          var gid = groups[0].id
+          root.report.apps.foldedGroupId = gid
+          root.report.apps.foldedSampleApp = groups[0].apps[0].appName
+          var ghdr = root.find(sw.contentItem, function(i) { return i.objectName === "appGroupHeader-" + gid })
+          var garea = null
+          for (var gk = 0; gk < ghdr.children.length; gk++) if (ghdr.children[gk].pressAndHoldInterval !== undefined) garea = ghdr.children[gk]
+          garea.clicked(null)
+        }
+        root.ticks = 0
+        root.stage = 742
+        return
+      }
+      case 742: {
+        if (root.ticks < 4) return
+        var gid = root.report.apps.foldedGroupId
+        var gbody = gid ? root.find(sw.contentItem, function(i) { return i.objectName === "appGroupBody-" + gid }) : null
+        root.report.apps.collapsedAppGroups = svc.settingsCollapsedAppGroups
+        root.report.apps.foldedAppBodyZero = !!(gbody && gbody.height === 0 && gbody.opacity === 0)
+        // Filtering for an app inside the folded group temporarily unfolds it.
+        sw.appFilter = root.report.apps.foldedSampleApp || ""
+        root.ticks = 0
+        root.stage = 743
+        return
+      }
+      case 743: {
+        if (root.ticks < 4) return
+        var gid = root.report.apps.foldedGroupId
+        var gbody = gid ? root.find(sw.contentItem, function(i) { return i.objectName === "appGroupBody-" + gid }) : null
+        root.report.apps.filterUnfoldedBody = !!(gbody && gbody.height > 0 && gbody.opacity > 0.9)
+        root.report.apps.collapsedPreservedDuringFilter = svc.settingsCollapsedAppGroups
+        sw.appFilter = ""
         root.stage = 75
         return
       }
@@ -331,6 +375,9 @@ def main():
         assert a["ctorAdded"] == "" and a["ctorListed"] == 1, f"an app named constructor must get a row: {a}"
         assert "Installed apps" in a["installedDup"], f"an installed app's name must be refused: {a}"
         assert a["noMatch"] == 0 and a["afterRemove"] == 0, a
+        assert a["groupCount"] >= 2 and a["groupTotal"] == a["installed"], f"installed apps must split across groups without losing any: {a}"
+        assert a["collapsedAppGroups"] == [a["foldedGroupId"]] and a["foldedAppBodyZero"], f"folding an app category must collapse its body and persist on Service: {a}"
+        assert a["filterUnfoldedBody"] and a["collapsedPreservedDuringFilter"] == [a["foldedGroupId"]], f"filtering must unfold matching folded categories without losing fold state: {a}"
         ic = report["icon"]
         assert ic["barIcon"] == "custom" and ic["error"] == "", ic
         assert ic["path"].startswith(str(tmp / "state")) and "/bar-icon-" in ic["path"], ic
