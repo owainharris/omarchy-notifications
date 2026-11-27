@@ -739,6 +739,309 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             for proc in procs:
                 await proc.wait()
 
+    async def test_update_and_restart_preserve_storage_writes_during_reconcile(self):
+        script = (
+            'commands.handle("last", function() end)\n'
+            'assert(shortcuts.register("last", "SUPER + ALT + R", "last"))\n'
+            'events.on("notification.created", function(e)\n'
+            '  local ok, err = storage.set("reconcile_seen", e.summary)\n'
+            '  assert(ok, tostring(err))\n'
+            'end)\n'
+        )
+        await self.install(self.package(script, version="1.0.0"))
+        owner = "example.build-desk"
+        row = self.host.find(owner)
+
+        # Case 1: update (install) runs await self.reconcile() inside tx_lock before row swap.
+        # Create a journal during prepare() so install enters tx_lock's reconcile branch.
+        candidate = self.package(script, version="2.0.0")
+        digest = await self.stage(candidate)
+        original_prepare = self.host.prepare
+
+        async def prepare_with_journal(cand, validate_disabled=False):
+            w = await original_prepare(cand, validate_disabled=validate_disabled)
+            broker.atomic_json(self.host.journal, {"retry": True})
+            return w
+
+        reconcile_written = False
+
+        async def sync_that_triggers_lua_write():
+            nonlocal reconcile_written
+            if not reconcile_written:
+                reconcile_written = True
+                await self.host.dispatch(
+                    dict(
+                        op="event",
+                        name="notification.created",
+                        data=dict(summary="during-install-reconcile"),
+                    )
+                )
+                for _ in range(100):
+                    if row["storage"].get("reconcile_seen") == "during-install-reconcile":
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(
+                    row["storage"].get("reconcile_seen"), "during-install-reconcile"
+                )
+
+        self.host.prepare = prepare_with_journal
+        self.host.sync = sync_that_triggers_lua_write
+        with self.assertRaisesRegex(ValueError, "Private storage changed"):
+            await self.host.dispatch(dict(op="install", digest=digest))
+        self.host.prepare = original_prepare
+        self.assertIs(self.host.find(owner), row)
+        self.assertEqual(row["storage"].get("reconcile_seen"), "during-install-reconcile")
+        disk_row = next(
+            r for r in json.loads(self.host.registry.read_text()) if r["manifest"]["id"] == owner
+        )
+        self.assertEqual(disk_row["storage"].get("reconcile_seen"), "during-install-reconcile")
+        self.assertTrue(self.host.workers[owner].active)
+
+        # Case 2: restart runs await self.reconcile() inside tx_lock before row swap.
+        reconcile_written2 = False
+
+        async def sync_that_triggers_restart_write():
+            nonlocal reconcile_written2
+            if not reconcile_written2:
+                reconcile_written2 = True
+                await self.host.dispatch(
+                    dict(
+                        op="event",
+                        name="notification.created",
+                        data=dict(summary="during-restart-reconcile"),
+                    )
+                )
+                for _ in range(100):
+                    if row["storage"].get("reconcile_seen") == "during-restart-reconcile":
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(
+                    row["storage"].get("reconcile_seen"), "during-restart-reconcile"
+                )
+
+        self.host.prepare = prepare_with_journal
+        self.host.sync = sync_that_triggers_restart_write
+        with self.assertRaisesRegex(ValueError, "Private storage changed"):
+            await self.host.dispatch(
+                dict(op="restart", owner=owner, session=row["session"])
+            )
+        self.host.prepare = original_prepare
+        self.assertIs(self.host.find(owner), row)
+        self.assertEqual(row["storage"].get("reconcile_seen"), "during-restart-reconcile")
+        disk_row2 = next(
+            r for r in json.loads(self.host.registry.read_text()) if r["manifest"]["id"] == owner
+        )
+        self.assertEqual(disk_row2["storage"].get("reconcile_seen"), "during-restart-reconcile")
+        self.assertTrue(self.host.workers[owner].active)
+
+    async def test_no_detached_row_storage_acks_during_post_swap_sync(self):
+        gate = self.root / "gate"
+        result_file = self.root / "detached-result.txt"
+        started_file = self.root / "started"
+        script = f"""
+        commands.handle("last", function()
+          local sf = io.open("{started_file}", "w"); sf:write("1"); sf:close()
+          while true do
+            local gf = io.open("{gate}", "r")
+            if gf then gf:close(); break end
+            os.execute("sleep 0.01")
+          end
+          local ok1, err1 = storage.set("after_swap", "should-fail")
+          local ok2, err2 = storage.delete("initial")
+          local rf = io.open("{result_file}", "w")
+          rf:write(tostring(ok1) .. "|" .. tostring(err1) .. "|" .. tostring(ok2) .. "|" .. tostring(err2))
+          rf:close()
+        end)
+        assert(shortcuts.register("last", "SUPER + ALT + D", "last"))
+        if storage.get("initial") == nil then
+          storage.set("initial", "kept")
+        end
+        """
+        await self.install(self.package(script, version="1.0.0"))
+        owner = "example.build-desk"
+        old_row = self.host.find(owner)
+        self.assertEqual(old_row["storage"].get("initial"), "kept")
+
+        # Start an in-flight command in the old worker BEFORE row swap.
+        await self.host.dispatch(
+            dict(op="command", owner=owner, command="last", session=old_row["session"])
+        )
+        for _ in range(100):
+            if started_file.exists():
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(started_file.exists())
+
+        # Start an update install whose post-swap sync pauses while the old worker attempts storage writes.
+        new_pkg = self.package(
+            'commands.handle("last", function() end)\n'
+            'assert(shortcuts.register("last", "SUPER + ALT + D", "last"))\n',
+            version="2.0.0",
+        )
+        digest = await self.stage(new_pkg)
+
+        async def sync_after_swap():
+            # Row has already been swapped to candidate; old_row is now detached.
+            self.assertIsNot(self.host.find(owner), old_row)
+            gate.write_text("go")
+            for _ in range(200):
+                if result_file.exists():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(result_file.exists())
+
+        self.host.sync = sync_after_swap
+        await self.host.dispatch(dict(op="install", digest=digest))
+
+        # Old worker must NEVER receive an ACK on a detached row.
+        self.assertEqual(result_file.read_text(), "nil|stale|nil|stale")
+        new_row = self.host.find(owner)
+        self.assertEqual(new_row["manifest"]["version"], "2.0.0")
+        self.assertEqual(new_row["storage"].get("initial"), "kept")
+        self.assertNotIn("after_swap", new_row["storage"])
+        self.assertNotIn("after_swap", old_row["storage"])
+        self.assertEqual(old_row["storage"].get("initial"), "kept")
+
+    async def test_large_storage_value_real_lua_worker(self):
+        script = """
+        commands.handle("last", function(data)
+          if data.action == "write70k" then
+            local blob = string.rep("A", 70 * 1024)
+            local ok, err = storage.set("blob70k", blob)
+            assert(ok, tostring(err))
+            local got = storage.get("blob70k")
+            assert(got == blob, "roundtrip mismatch")
+            storage.set("len70k", #got)
+          elseif data.action == "write200k" then
+            local blob = string.rep("B", 200 * 1024)
+            local ok, err = storage.set("blob200k", blob)
+            assert(ok, tostring(err))
+            storage.set("len200k", #storage.get("blob200k"))
+          elseif data.action == "writeOverLimit" then
+            local blob = string.rep("C", 270 * 1024)
+            local ok, err = storage.set("too_big", blob)
+            assert(ok == nil and err == "Storage limit exceeded", "expected limit error, got " .. tostring(err))
+            assert(storage.set("limit_checked", true))
+          elseif data.action == "verifyAfterRestart" then
+            local got = storage.get("blob70k")
+            assert(storage.set("restarted_len", got and #got or -1))
+          end
+        end)
+        """
+        await self.install(self.package(script))
+        owner = "example.build-desk"
+        row = self.host.find(owner)
+
+        await self.host.dispatch(
+            dict(op="command", owner=owner, command="last", data={"action": "write70k"})
+        )
+        for _ in range(150):
+            if row["storage"].get("len70k") == 70 * 1024:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(row["storage"].get("len70k"), 70 * 1024)
+        self.assertEqual(row["storage"].get("blob70k"), "A" * (70 * 1024))
+
+        # Verify >256 KiB value returns clean error without crashing the worker.
+        await self.host.dispatch(
+            dict(op="command", owner=owner, command="last", data={"action": "writeOverLimit"})
+        )
+        for _ in range(150):
+            if row["storage"].get("limit_checked") is True:
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(row["storage"].get("limit_checked"))
+        self.assertNotIn("too_big", row["storage"])
+        self.assertTrue(self.host.workers[owner].active)
+
+        # Verify 70 KiB value survives worker restart and reads back intact in Lua.
+        await self.host.dispatch(dict(op="restart", owner=owner, session=row["session"]))
+        restarted_row = self.host.find(owner)
+        await self.host.dispatch(
+            dict(
+                op="command",
+                owner=owner,
+                command="last",
+                data={"action": "verifyAfterRestart"},
+            )
+        )
+        for _ in range(150):
+            if restarted_row["storage"].get("restarted_len") == 70 * 1024:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(restarted_row["storage"].get("restarted_len"), 70 * 1024)
+
+    async def test_lua_event_delivery_snapshots_recipients_and_removes_disposed_slots(self):
+        script = """
+        commands.handle("last", function(data)
+          if data.action == "churn" then
+            for i = 1, 200 do
+              local s = events.on("notification.updated", function() end)
+              s.dispose()
+              s.dispose() -- idempotent double dispose
+            end
+            assert(storage.set("churn_done", true))
+          end
+        end)
+
+        local log = {}
+        local subA, subB, subC
+        subA = events.on("notification.created", function(e)
+          table.insert(log, "A:" .. e.seq)
+          -- Dispose self and another pending listener, then reregister a new listener during delivery.
+          subA.dispose()
+          subA.dispose()
+          subB.dispose()
+          events.on("notification.created", function(e2)
+            table.insert(log, "D:" .. e2.seq)
+            storage.set("log", table.concat(log, ","))
+          end)
+        end)
+        subB = events.on("notification.created", function(e)
+          table.insert(log, "B:" .. e.seq)
+        end)
+        subC = events.on("notification.created", function(e)
+          table.insert(log, "C:" .. e.seq)
+          storage.set("log", table.concat(log, ","))
+        end)
+        """
+        await self.install(self.package(script))
+        owner = "example.build-desk"
+        row = self.host.find(owner)
+
+        # Event 1: A runs, disposes A and B, registers D.
+        # Expected for Event 1: A runs, B does NOT run, C DOES run (not skipped!), D does NOT run reentrantly!
+        await self.host.dispatch(
+            dict(op="event", name="notification.created", data={"seq": 1})
+        )
+        for _ in range(100):
+            if row["storage"].get("log") == "A:1,C:1":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(row["storage"].get("log"), "A:1,C:1")
+
+        # Event 2: only C and D remain registered (A and B were removed).
+        await self.host.dispatch(
+            dict(op="event", name="notification.created", data={"seq": 2})
+        )
+        for _ in range(100):
+            if row["storage"].get("log") == "A:1,C:1,C:2,D:2":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(row["storage"].get("log"), "A:1,C:1,C:2,D:2")
+
+        # Churn 200 subscribe/dispose cycles and verify host unsubscribed cleanly when empty.
+        await self.host.dispatch(
+            dict(op="command", owner=owner, command="last", data={"action": "churn"})
+        )
+        for _ in range(150):
+            if row["storage"].get("churn_done") is True:
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(row["storage"].get("churn_done"))
+        self.assertNotIn("notification.updated", self.host.workers[owner].subscriptions)
+        self.assertIn("notification.created", self.host.workers[owner].subscriptions)
+
 
 if __name__ == "__main__":
     unittest.main()

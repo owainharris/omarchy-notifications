@@ -85,6 +85,29 @@ class Host:
         self.recovery_error = ""
         self.tx_lock = asyncio.Lock()
         self.background_tasks = set()
+        self.storage_revs = {}
+
+    def _row_token(self, row):
+        return (row["manifest"]["id"], row.get("session", ""))
+
+    def storage_rev(self, row):
+        return self.storage_revs.get(self._row_token(row), 0) if row else 0
+
+    def mark_storage_write(self, row):
+        token = self._row_token(row)
+        self.storage_revs[token] = self.storage_revs.get(token, 0) + 1
+
+    def clear_storage_rev(self, row):
+        if row:
+            self.storage_revs.pop(self._row_token(row), None)
+
+    def is_active_row(self, worker):
+        owner = worker.manifest["id"]
+        return (
+            worker.active
+            and self.workers.get(owner) is worker
+            and self.find(owner) is worker.row
+        )
 
     def _spawn(self, coro):
         task = asyncio.create_task(coro)
@@ -100,9 +123,11 @@ class Host:
 
         self._spawn(run())
 
-    def _schedule_failed_commit(self, had_bindings):
+    def _schedule_failed_commit(self, row, had_bindings):
         async def run():
             async with self.tx_lock:
+                if self.find(row["manifest"]["id"]) is not row:
+                    return
                 self.save()
                 if had_bindings or self.journal.exists():
                     atomic_json(self.journal, {"retry": True})
@@ -188,7 +213,13 @@ class Host:
             return
         async with self.tx_lock:
             current = self.workers.get(row["manifest"]["id"])
-            require(current and current.row is row and current.active, "stale")
+            require(
+                current
+                and current.row is row
+                and current.active
+                and self.find(row["manifest"]["id"]) is row,
+                "stale",
+            )
             self._check_binding(row, key, combo)
             require(not self.journal.exists(), "Shortcut cleanup pending")
             old = row["bindings"].copy()
@@ -240,6 +271,7 @@ class Host:
         owner = row["manifest"]["id"]
         self.stop(owner)
         if worker:
+            worker.active = True
             self.workers[owner] = worker
             worker.task = asyncio.create_task(worker.run())
 
@@ -249,17 +281,21 @@ class Host:
         if self.workers.get(owner) is not worker:
             return
         had_bindings = bool(row["bindings"])
+        attached = self.find(owner) is row
         self.stop(owner)
         row.update(error=reason or "Worker failed", bindings={}, models={})
         if not self.tx_lock.locked():
+            if not attached:
+                return
             self.save()
             self.snapshot()
             if had_bindings:
                 atomic_json(self.journal, {"recover": self.rows})
                 self._schedule_reconcile()
         else:
-            self.snapshot()
-            self._schedule_failed_commit(had_bindings)
+            if attached:
+                self.snapshot()
+            self._schedule_failed_commit(row, had_bindings)
 
     async def sync(self):
         proc = await asyncio.create_subprocess_exec(
@@ -359,11 +395,16 @@ class Host:
         require(row or len(self.rows) < 64, "Maximum of 64 installed plugins")
         self.emit(status="Starting plugin")
         original = copy.deepcopy(row["storage"]) if row else {}
+        original_rev = self.storage_rev(row)
         worker = await self.prepare(candidate, validate_disabled=True)
         async with self.tx_lock:
             if row:
                 current_row = self.find(owner)
-                if current_row is not row or original != row["storage"]:
+                if (
+                    current_row is not row
+                    or original != row["storage"]
+                    or original_rev != self.storage_rev(row)
+                ):
                     if worker:
                         worker.stop()
                     raise ValueError(
@@ -375,6 +416,18 @@ class Host:
                     if worker:
                         worker.stop()
                     raise ValueError(self.recovery_error)
+                if row:
+                    current_row = self.find(owner)
+                    if (
+                        current_row is not row
+                        or original != row["storage"]
+                        or original_rev != self.storage_rev(row)
+                    ):
+                        if worker:
+                            worker.stop()
+                        raise ValueError(
+                            "Private storage changed during update. Retry installation."
+                        )
             try:
                 self._check_row_bindings(candidate)
             except Exception:
@@ -406,6 +459,7 @@ class Host:
                         await self.sync()
                         self.journal.unlink(missing_ok=True)
                 raise
+            self.clear_storage_rev(row)
             self.attach(candidate, worker)
             self.stage = None
             self.emit(review=None)
@@ -462,10 +516,11 @@ class Host:
             if op in ("toggle", "restart"):
                 candidate = copy.deepcopy(row)
                 storage_before = copy.deepcopy(row["storage"])
+                storage_rev_before = self.storage_rev(row)
                 candidate["enabled"] = not row["enabled"] if op == "toggle" else True
                 worker = await self.prepare(candidate)
             else:
-                candidate = worker = storage_before = None
+                candidate = worker = storage_before = storage_rev_before = None
             async with self.tx_lock:
                 row = self.find(owner)
                 require(row, "Plugin no longer installed")
@@ -474,7 +529,10 @@ class Host:
                     "Stale plugin session",
                 )
                 if op in ("toggle", "restart"):
-                    if row["storage"] != storage_before:
+                    if not revoking and (
+                        row["storage"] != storage_before
+                        or self.storage_rev(row) != storage_rev_before
+                    ):
                         if worker:
                             worker.stop()
                         raise ValueError("Private storage changed. Retry restart.")
@@ -484,6 +542,22 @@ class Host:
                             if worker:
                                 worker.stop()
                             raise ValueError(self.recovery_error)
+                        row = self.find(owner)
+                        if (
+                            not row
+                            or ("session" in m and row.get("session") != m["session"])
+                            or row["storage"] != storage_before
+                            or self.storage_rev(row) != storage_rev_before
+                        ):
+                            if worker:
+                                worker.stop()
+                            if not row:
+                                raise ValueError("Plugin no longer installed")
+                            if "session" in m and row.get("session") != m["session"]:
+                                raise ValueError("Stale plugin session")
+                            raise ValueError("Private storage changed. Retry restart.")
+                    if revoking:
+                        candidate["storage"] = copy.deepcopy(row["storage"])
                     try:
                         self._check_row_bindings(candidate)
                     except Exception:
@@ -498,6 +572,7 @@ class Host:
                         self.journal, {"recover": [r for r in self.rows if r is not row]}
                     )
                     self.stop(owner)
+                    self.clear_storage_rev(row)
                     self.rows.remove(row)
                 elif op in ("toggle", "restart"):
                     needs_sync = (
@@ -558,22 +633,31 @@ class Host:
                                 self.journal.unlink(missing_ok=True)
                         raise
                     if op != "remove":
+                        self.clear_storage_rev(row)
                         self.attach(candidate, worker)
                     self.clean()
                     self.recovery_error = ""
                     self.journal.unlink(missing_ok=True)
         elif op == "event":
             for owner in list(self.workers):
+                worker = self.workers.get(owner)
                 if (
-                    "sessions" not in m
-                    or self.workers[owner].row["session"] in m["sessions"]
+                    worker
+                    and self.is_active_row(worker)
+                    and (
+                        "sessions" not in m
+                        or worker.row["session"] in m["sessions"]
+                    )
                 ):
                     self.enqueue(owner, dict(event=m["name"], data=m["data"]))
             return
         elif op == "command":
+            worker = self.workers.get(owner)
             require(
-                owner in self.workers
+                worker
                 and row
+                and self.is_active_row(worker)
+                and worker.row is row
                 and ("session" not in m or row.get("session") == m["session"]),
                 "stale",
             )

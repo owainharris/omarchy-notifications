@@ -610,9 +610,14 @@ Item {
   }
   readonly property string historyPath: stateDir + "/history.jsonl"
   readonly property string workspaceStatePath: stateDir + "/workspace-unread.json"
-  readonly property string shortcutsHelper:
-    Qt.resolvedUrl("bin/sync-shortcuts").toString().replace(/^file:\/\//, "")
+  property string shortcutsHelper:
+    decodeURIComponent(Qt.resolvedUrl("bin/sync-shortcuts").toString().replace(/^file:\/\//, ""))
   property string lastSyncedShortcuts: ""
+  property string policyPersistenceError: ""
+  property string historyPersistenceError: ""
+  property string workspacePersistenceError: ""
+  property int policyRetryBaseMs: 250
+  property int policyRetryMaxMs: 5000
   readonly property string omarchyQuietPath:
     (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
     + "/omarchy/notifications/quiet.json"
@@ -650,9 +655,13 @@ Item {
     onTriggered: service.writeWorkspaceStateNow()
   }
 
-  function writeWorkspaceStateNow() {
+  function buildWorkspaceStatePayload() {
     var summary = Policy.summarizeWorkspaceUnread(activeEntries, lastSeen, policy)
-    ensureStateDirAndWrite(workspaceStatePath, JSON.stringify(summary) + "\n")
+    return JSON.stringify(summary) + "\n"
+  }
+
+  function writeWorkspaceStateNow() {
+    workspaceStateWriter.submit(workspaceStatePath, buildWorkspaceStatePayload())
   }
 
   function syncWorkspaceState() { saveWorkspaceDebounce.restart() }
@@ -732,8 +741,7 @@ Item {
   readonly property int pendingAskCount: {
     var count = 0
     for (var i = 0; i < activeEntries.length; i++) {
-      var e = activeEntries[i]
-      if (!e.isMedia && e.live && (e.hasInlineReply || (Array.isArray(e.actions) && e.actions.length > 0))) count++
+      if (Policy.isPendingLivePrompt(activeEntries[i])) count++
     }
     return count
   }
@@ -876,32 +884,207 @@ Item {
     onTriggered: service.writePolicyNow()
   }
 
-  function ensureStateDirAndWrite(targetPath, payload) {
-    // Atomic write via python3 one-liner (never interpolates untrusted strings into shell!)
-    Quickshell.execDetached([
-      "python3", "-c",
-      "import os, sys, tempfile; p = sys.argv[1]; d = os.path.dirname(p); os.makedirs(d, mode=0o700, exist_ok=True); fd, tmp = tempfile.mkstemp(dir=d); os.chmod(tmp, 0o600); os.write(fd, sys.argv[2].encode('utf-8')); os.close(fd); os.replace(tmp, p)",
-      targetPath,
-      payload
-    ])
+  AtomicFileWriter {
+    id: historyWriter
+    retryProvider: function() { return { path: service.historyPath, payload: service.buildHistoryPayload() } }
+    onWriteSucceeded: service.historyPersistenceError = ""
+    onWriteFailed: function(path, code, err) { service.historyPersistenceError = err }
+  }
+
+  AtomicFileWriter {
+    id: workspaceStateWriter
+    retryProvider: function() { return { path: service.workspaceStatePath, payload: service.buildWorkspaceStatePayload() } }
+    onWriteSucceeded: service.workspacePersistenceError = ""
+    onWriteFailed: function(path, code, err) { service.workspacePersistenceError = err }
+  }
+
+  // Serialized policy persistence -> quiet state -> shortcut sync pipeline.
+  property var policyPersistQueue: null
+  property var policyStepJob: null
+  property bool policyWriteExited: false
+  property bool policyWriteStderrDone: false
+  property int policyWriteCode: 0
+  property int policyWriteStatus: 0
+  property bool policyWriteStarted: false
+
+  property var shortcutsStepDone: null
+  property bool shortcutsExited: false
+  property bool shortcutsStderrDone: false
+  property int shortcutsCode: 0
+  property int shortcutsStatus: 0
+  property bool shortcutsStarted: false
+
+  function finishPolicyWriteIfReady() {
+    if (!policyStepJob || !policyWriteExited || !policyWriteStderrDone) return
+    var done = policyStepJob.done
+    var ok = policyWriteCode === 0 && policyWriteStatus === 0
+    var err = String(policyWriteStderr.text || "").trim()
+    policyStepJob = null
+    policyWriteExited = false
+    policyWriteStderrDone = false
+    if (!ok && !err) err = "Atomic write failed (" + policyWriteCode + ")"
+    if (done) done(ok, err)
+  }
+
+  function startPolicyAtomicWrite(targetPath, payload, done) {
+    policyStepJob = { path: targetPath, payload: payload, done: done }
+    Qt.callLater(service.launchPolicyWrite)
+  }
+
+  function launchPolicyWrite() {
+    if (!policyStepJob || policyWriteProcess.running) return
+    policyWriteExited = false
+    policyWriteStderrDone = false
+    policyWriteCode = 0
+    policyWriteStatus = 0
+    policyWriteStarted = false
+    policyWriteProcess.command = ["python3", "-c", historyWriter.atomicWriteScript, policyStepJob.path]
+    policyWriteProcess.stdinEnabled = true
+    policyWriteProcess.running = true
+  }
+
+  Process {
+    id: policyWriteProcess
+    stderr: StdioCollector {
+      id: policyWriteStderr
+      waitForEnd: true
+      onStreamFinished: {
+        service.policyWriteStderrDone = true
+        service.finishPolicyWriteIfReady()
+      }
+    }
+    onStarted: {
+      service.policyWriteStarted = true
+      service.policyWriteExited = false
+      service.policyWriteStderrDone = false
+      if (stdinEnabled && service.policyStepJob) {
+        write(service.policyStepJob.payload)
+        service.policyStepJob.payload = ""
+        stdinEnabled = false
+      }
+    }
+    onExited: function(code, status) {
+      service.policyWriteCode = code
+      service.policyWriteStatus = status
+      service.policyWriteExited = true
+      service.finishPolicyWriteIfReady()
+    }
+    onRunningChanged: {
+      if (!running && service.policyStepJob && !service.policyWriteStarted && !service.policyWriteExited) {
+        service.policyWriteCode = -1
+        service.policyWriteStatus = 1
+        service.policyWriteExited = true
+        service.policyWriteStderrDone = true
+        service.finishPolicyWriteIfReady()
+      }
+    }
+  }
+
+  function finishShortcutsSyncIfReady() {
+    if (!shortcutsStepDone || !shortcutsExited || !shortcutsStderrDone) return
+    var done = shortcutsStepDone
+    var ok = shortcutsCode === 0 && shortcutsStatus === 0
+    var err = String(shortcutsStderr.text || "").trim()
+    shortcutsStepDone = null
+    shortcutsExited = false
+    shortcutsStderrDone = false
+    if (!ok && !err) err = "Shortcut sync failed (" + shortcutsCode + ")"
+    done(ok, err)
+  }
+
+  function startShortcutsSync(done) {
+    shortcutsStepDone = done
+    Qt.callLater(service.launchShortcutsSync)
+  }
+
+  function launchShortcutsSync() {
+    if (!shortcutsStepDone || shortcutsSyncProcess.running) return
+    shortcutsExited = false
+    shortcutsStderrDone = false
+    shortcutsCode = 0
+    shortcutsStatus = 0
+    shortcutsStarted = false
+    shortcutsSyncProcess.command = [shortcutsHelper]
+    shortcutsSyncProcess.running = true
+  }
+
+  Process {
+    id: shortcutsSyncProcess
+    stderr: StdioCollector {
+      id: shortcutsStderr
+      waitForEnd: true
+      onStreamFinished: {
+        service.shortcutsStderrDone = true
+        service.finishShortcutsSyncIfReady()
+      }
+    }
+    onStarted: {
+      service.shortcutsStarted = true
+      service.shortcutsExited = false
+      service.shortcutsStderrDone = false
+    }
+    onExited: function(code, status) {
+      service.shortcutsCode = code
+      service.shortcutsStatus = status
+      service.shortcutsExited = true
+      service.finishShortcutsSyncIfReady()
+    }
+    onRunningChanged: {
+      if (!running && service.shortcutsStepDone && !service.shortcutsStarted && !service.shortcutsExited) {
+        service.shortcutsCode = -1
+        service.shortcutsStatus = 1
+        service.shortcutsExited = true
+        service.shortcutsStderrDone = true
+        service.finishShortcutsSyncIfReady()
+      }
+    }
+  }
+
+  Timer {
+    id: policyRetryTimer
+    repeat: false
+    onTriggered: service.writePolicyNow()
+  }
+
+  function ensurePolicyPersistQueue() {
+    if (policyPersistQueue) return policyPersistQueue
+    policyPersistQueue = Policy.createPolicyPersistQueue({
+      retryBaseMs: policyRetryBaseMs,
+      retryMaxMs: policyRetryMaxMs,
+      writePolicy: function(payload, done) {
+        service.startPolicyAtomicWrite(service.policyPath, payload, done)
+      },
+      writeQuiet: function(payload, done) {
+        service.startPolicyAtomicWrite(service.omarchyQuietPath, payload, done)
+      },
+      syncShortcuts: function(done) {
+        service.startShortcutsSync(done)
+      },
+      scheduleRetry: function(delay) {
+        policyRetryTimer.interval = Math.max(10, Math.min(service.policyRetryMaxMs, delay))
+        policyRetryTimer.restart()
+      },
+      cancelRetry: function() {
+        policyRetryTimer.stop()
+      },
+      onSyncedShortcuts: function(sig) {
+        service.lastSyncedShortcuts = sig
+      },
+      onError: function(err) {
+        service.policyPersistenceError = err
+        if (err) console.warn("WatchOut policy persistence:", err)
+      }
+    })
+    return policyPersistQueue
   }
 
   function shortcutsSignature(pol) {
-    var sc = pol && pol.shortcuts ? pol.shortcuts : {}
-    var pr = []
-    if (pol && pol.profiles && pol.profiles.length !== undefined) {
-      for (var i = 0; i < pol.profiles.length; i++) {
-        pr.push(String(pol.profiles[i].id || "") + "=" + String(pol.profiles[i].shortcut || ""))
-      }
-    }
-    return JSON.stringify([sc.muteAll || "", sc.muteWorkspace || "", pr])
+    return Policy.shortcutsSignature(pol)
   }
 
   function syncShortcutsIfChanged() {
-    var sig = shortcutsSignature(policy)
-    if (sig === lastSyncedShortcuts) return
-    lastSyncedShortcuts = sig
-    Quickshell.execDetached([shortcutsHelper])
+    if (shortcutsSignature(policy) === lastSyncedShortcuts) return
+    writePolicyNow()
   }
 
   function setShortcut(kind, combo) {
@@ -922,10 +1105,11 @@ Item {
   }
 
   function writePolicyNow() {
-    ensureStateDirAndWrite(policyPath, JSON.stringify(policy, null, 2) + "\n")
-    // Keep Omarchy's DND indicator in sync
-    ensureStateDirAndWrite(omarchyQuietPath, JSON.stringify({ dnd: doNotDisturb }) + "\n")
-    syncShortcutsIfChanged()
+    ensurePolicyPersistQueue().enqueue({
+      policyJson: JSON.stringify(policy, null, 2) + "\n",
+      quietJson: JSON.stringify({ dnd: doNotDisturb }) + "\n",
+      shortcutsSig: shortcutsSignature(policy)
+    })
   }
 
   function pruneThumbs() {
@@ -945,16 +1129,20 @@ Item {
       thumbDir, String(Date.now())].concat(keep))
   }
 
-  function writeHistoryNow() {
-    pruneThumbs()
+  function buildHistoryPayload() {
     var lines = []
-    var limit = Math.min(entries.length, Math.max(50, maxItems))
+    var limit = Math.min(entries.length, Math.max(1, maxItems))
     for (var i = 0; i < limit; i++) {
       var e = entries[i]
       if (e.transient) continue
       lines.push(JSON.stringify(Policy.toHistoryRecord(e, thumbDir)))
     }
-    ensureStateDirAndWrite(historyPath, lines.join("\n") + (lines.length ? "\n" : ""))
+    return lines.join("\n") + (lines.length ? "\n" : "")
+  }
+
+  function writeHistoryNow() {
+    pruneThumbs()
+    historyWriter.submit(historyPath, buildHistoryPayload())
   }
 
   function savePolicy() { savePolicyDebounce.restart() }
@@ -1306,12 +1494,25 @@ Item {
 
   function publishEntry(entry,nextEntries,isCoalescedUpdate,now) {
     nextEntries.unshift(entry)
-    if (nextEntries.length > maxItems) {
-      nextEntries.slice(maxItems).forEach(removeThumb)
-      nextEntries = nextEntries.slice(0, maxItems)
+    var ev = Policy.evictEntries(nextEntries, maxItems)
+    for (var ei = 0; ei < ev.evicted.length; ei++) {
+      var dropped = ev.evicted[ei]
+      if (!dropped) continue
+      if (typeof liveRefs === "object" && liveRefs && liveRefs[dropped.key]) {
+        var droppedRef = liveRefs[dropped.key]
+        delete liveRefs[dropped.key]
+        try { droppedRef.dismiss() } catch (err) {}
+      }
+      if (typeof dismissBanner === "function") dismissBanner(dropped.key)
+      removeThumb(dropped)
     }
-    entries = nextEntries
+    entries = ev.kept
+    var keptEntry = false
+    for (var ki = 0; ki < entries.length; ki++) {
+      if (entries[ki].key === entry.key) { keptEntry = true; break }
+    }
     if (!entry.transient) saveHistory()
+    if (!keptEntry) return
 
     if (!isCoalescedUpdate && !entry.pluginOwner) automaticActions(entry)
 
@@ -1370,7 +1571,8 @@ Item {
   function holdBanner(key) { banners = banners.map(b => b.key === key ? {key:key, expiresAt:0} : b) }
 
   function showBanner(key, expiresAt) {
-    if (Policy.isSnoozed(entryByKey(key), Date.now())) return
+    var entry = entryByKey(key)
+    if (!entry || Policy.isSnoozed(entry, Date.now())) return
     var next = banners.filter(function(b) { return b.key !== key })
     next.unshift({ key: key, expiresAt: expiresAt })
     if (next.length > 3) next = next.slice(0, 3)

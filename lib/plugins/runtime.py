@@ -9,6 +9,8 @@ from pathlib import Path
 from package import require, local_id
 
 HERE = Path(__file__).resolve().parent
+STORAGE_LIMIT_BYTES = 256 * 1024
+WORKER_FRAME_LIMIT_BYTES = STORAGE_LIMIT_BYTES + 65536
 
 
 class Worker:
@@ -40,7 +42,7 @@ class Worker:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            limit=65536,
+            limit=WORKER_FRAME_LIMIT_BYTES,
         )
         self.log = bytearray()
         self.logger = asyncio.create_task(self.capture_log())
@@ -58,7 +60,10 @@ class Worker:
             del self.log[:-2048]
 
     async def read(self):
-        line = await self.proc.stdout.readline()
+        try:
+            line = await self.proc.stdout.readline()
+        except ValueError as exc:
+            raise ValueError("Lua frame exceeds size limit") from exc
         if not line:
             await self.logger
             raise ValueError(self.log.decode(errors="replace") or "Lua worker exited")
@@ -91,15 +96,22 @@ class Worker:
             data = row["storage"]
             if method == "storage.get":
                 return data.get(key)
+            if self.active:
+                require(self.host.is_active_row(self), "stale")
             if method == "storage.set":
                 copy = dict(data)
                 copy[key] = value
-                require(len(json.dumps(copy)) < 262144, "Storage limit exceeded")
+                require(
+                    len(json.dumps(copy)) < STORAGE_LIMIT_BYTES,
+                    "Storage limit exceeded",
+                )
                 row["storage"] = copy
             elif method == "storage.delete":
                 data.pop(key, None)
             else:
                 raise ValueError("invalid")
+            if self.active:
+                self.host.mark_storage_write(row)
         elif method == "settings.get":
             require(local_id(key) and key in row["values"], "invalid")
             return row["values"][key]
@@ -115,6 +127,8 @@ class Worker:
             self.handlers.add(key)
             return True
         elif method == "ui.update":
+            if self.active:
+                require(self.host.is_active_row(self), "stale")
             require(
                 any(v["id"] == key for v in self.manifest["views"])
                 and isinstance(value, dict)
@@ -139,6 +153,7 @@ class Worker:
             return True
         elif method in ("notifications.post", "approvals.resolve"):
             require(self.active, "unavailable")
+            require(self.host.is_active_row(self), "stale")
             if method == "notifications.post":
                 require(
                     isinstance(key, dict)
