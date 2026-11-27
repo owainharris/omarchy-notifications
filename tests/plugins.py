@@ -96,6 +96,26 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             while not self.host.rows[0]["storage"].get("finished"):
                 await asyncio.sleep(.05)
 
+    async def test_repeated_shortcuts_share_callback_budget(self):
+        await self.install(self.package("""
+        commands.handle("last", function()
+          local successes = 0
+          for i = 1, 8 do
+            if shortcuts.register("last","SUPER + ALT + B","last") then
+              successes = successes + 1
+            end
+          end
+          assert(storage.set("successes", successes))
+        end)
+        """))
+        self.host.sync = lambda: asyncio.sleep(.12)
+        with patch("runtime.SHORTCUT_BUDGET_SECONDS", .32):
+            await self.host.dispatch(dict(op="command", owner="example.build-desk", command="last"))
+            async with asyncio.timeout(4):
+                while "successes" not in self.host.rows[0]["storage"]:
+                    await asyncio.sleep(.02)
+        self.assertIn(self.host.rows[0]["storage"]["successes"], (1, 2))
+
     async def test_lifecycle(self):
         await self.install(EXAMPLES / "quiet-player.json")
         await self.install(EXAMPLES / "build-desk.zip")

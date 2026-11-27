@@ -9,6 +9,7 @@ from pathlib import Path
 from package import require, local_id
 
 HERE = Path(__file__).resolve().parent
+SHORTCUT_BUDGET_SECONDS = 30
 STORAGE_LIMIT_BYTES = 256 * 1024
 WORKER_FRAME_LIMIT_BYTES = STORAGE_LIMIT_BYTES + 65536
 
@@ -74,6 +75,7 @@ class Worker:
         await self.proc.stdin.drain()
 
     async def receive(self, key, expected, deadline=None):
+        shortcut_budget = SHORTCUT_BUDGET_SECONDS
         while True:
             msg = await self.read()
             if msg.get(key) == expected:
@@ -86,15 +88,19 @@ class Worker:
             try:
                 if deadline and msg["method"] == "shortcuts.register":
                     loop = asyncio.get_running_loop()
-                    remaining = deadline.when() - loop.time()
+                    require(shortcut_budget > 0, "Shortcut registration budget exhausted")
+                    started = loop.time()
+                    remaining = deadline.when() - started
                     deadline.reschedule(None)
                     try:
-                        async with asyncio.timeout(30):
+                        async with asyncio.timeout(shortcut_budget):
                             response["value"] = await self.call(msg["method"], *msg["args"])
                     except TimeoutError:
                         response["error"] = "Shortcut registration timed out"
                     finally:
-                        deadline.reschedule(loop.time() + remaining)
+                        finished = loop.time()
+                        shortcut_budget -= finished - started
+                        deadline.reschedule(finished + remaining)
                 else:
                     response["value"] = await self.call(msg["method"], *msg["args"])
             except (TypeError, ValueError, KeyError) as exc:
