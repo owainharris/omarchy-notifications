@@ -1262,13 +1262,78 @@ Item {
   // Reset keeps the bar icon and drawer layout: they are placement choices, not part of the drawer theme.
   function resetDesign() { put("design", Policy.normalizeDesign({ barIcon: design.barIcon, drawerLayout: design.drawerLayout })) }
   readonly property var design: policy.design
-  readonly property color surface: design.mode === "Custom" ? design.panel : design.mode === "Light" ? "#fafafa" : design.mode === "Dark" ? "#21242a" : Commons.Color.popups.background
-  readonly property color ink: design.mode === "Custom" ? design.primary : Policy.luminance(surface) > 0.179 ? "#000000" : "#ffffff"
-  readonly property color cardSurface: design.mode === "Custom" ? design.card : surface
-  readonly property color mutedInk: design.mode === "Custom" ? design.muted : Util.alpha(ink,0.82)
-  readonly property color accentInk: design.mode === "Custom" ? design.accent : design.mode === "Light" ? "#144a91" : design.mode === "Dark" ? "#9bc8ff" : Commons.Color.accent
-  readonly property color dangerInk: design.mode === "Custom" ? design.urgent : design.mode === "Light" ? "#92292c" : design.mode === "Dark" ? "#ffabad" : Commons.Color.urgent
-  readonly property color onAccent: Policy.luminance(accentInk) > 0.179 ? "#000000" : "#ffffff"
+  readonly property var densityMetrics: Policy.densityMetrics(design.density)
+
+  // V3 typography split: Adwaita Sans for prose/UI, system mono for commands/URLs/keycaps, iconFont for Nerd Font glyphs.
+  readonly property string uiFont: "Adwaita Sans"
+  readonly property string monoFont: Style.font.family
+  readonly property string iconFont: Style.font.family
+
+  // V3 color, tinting & dimming ladder derived from surface + ink + accent + danger.
+  readonly property color surface: design.mode === "Custom" ? design.panel : design.mode === "Light" ? "#f4f5f9" : design.mode === "Dark" ? "#1a1b26" : Commons.Color.popups.background
+  readonly property bool lightSurface: Policy.luminance(surface) > 0.179
+  readonly property color canvasSurface: lightSurface ? Qt.tint(surface, Util.alpha("#000000", 0.04)) : Qt.tint(surface, Util.alpha("#000000", 0.15))
+  readonly property color ink: {
+    if (design.mode === "Custom") return design.primary
+    if (design.mode === "Light") return "#242942"
+    if (design.mode === "Dark") return "#c0caf5"
+    var themeInk = Commons.Color.popups.text
+    return Policy.contrastRatio(themeInk, surface) >= 7.0 ? themeInk : (lightSurface ? "#242942" : "#c0caf5")
+  }
+  readonly property color cardSurface: design.mode === "Custom" ? design.card : lightSurface ? "#ffffff" : Qt.tint(surface, Util.alpha(ink, 0.04))
+  readonly property color hoverSurface: lightSurface ? Qt.tint(cardSurface, Util.alpha(ink, 0.03)) : Qt.tint(surface, Util.alpha(ink, 0.07))
+  readonly property color selectedSurface: lightSurface ? Qt.tint(surface, Util.alpha(ink, 0.06)) : Qt.tint(surface, Util.alpha(ink, 0.10))
+  readonly property color wellSurface: lightSurface ? Qt.tint(surface, Util.alpha(ink, 0.04)) : Qt.tint(surface, Util.alpha("#000000", 0.18))
+  readonly property color peekSurface1: lightSurface ? Qt.tint(cardSurface, Util.alpha(ink, 0.04)) : Qt.tint(cardSurface, Util.alpha("#000000", 0.16))
+  readonly property color peekSurface2: lightSurface ? Qt.tint(cardSurface, Util.alpha(ink, 0.08)) : Qt.tint(cardSurface, Util.alpha("#000000", 0.30))
+
+  // Three AA-verified readable ink tiers + disabled-only ink4.
+  readonly property color mutedInk: design.mode === "Custom" ? design.muted : Qt.tint(ink, Util.alpha(cardSurface, lightSurface ? 0.24 : 0.25))
+  readonly property color ink2: mutedInk
+  readonly property color ink3: Qt.tint(ink, Util.alpha(cardSurface, 0.36))
+  readonly property color ink4: Qt.tint(ink, Util.alpha(cardSurface, 0.60))
+
+  // Subtle borders & dividers (6% hairline / 10% border / 16% strong).
+  readonly property color hairline: Util.alpha(ink, lightSurface ? 0.08 : 0.06)
+  readonly property color borderLine: Util.alpha(ink, lightSurface ? 0.12 : 0.10)
+  readonly property color strongLine: Util.alpha(ink, lightSurface ? 0.20 : 0.16)
+
+  readonly property color accentInk: {
+    if (design.mode === "Custom") return design.accent
+    if (design.mode === "Light") return "#2e5cc9"
+    if (design.mode === "Dark") return "#7aa2f7"
+    var raw = Commons.Color.accent
+    return (lightSurface && Policy.contrastRatio(raw, cardSurface) < 4.5) ? Qt.darker(raw, 1.45) : raw
+  }
+  readonly property color dangerInk: {
+    if (design.mode === "Custom") return design.urgent
+    if (design.mode === "Light") return "#bf2f4a"
+    if (design.mode === "Dark") return "#f7768e"
+    var raw = Commons.Color.urgent
+    return (lightSurface && Policy.contrastRatio(raw, cardSurface) < 4.5) ? Qt.darker(raw, 1.35) : raw
+  }
+  readonly property color warnInk: lightSurface ? "#8a5b00" : "#e0af68"
+  readonly property color okInk: lightSurface ? "#286b37" : "#9ece6a"
+  readonly property color altInk: lightSurface ? "#6941c6" : "#bb9af7"
+
+  // Dark surface ink on bright dark-mode accents/danger (6.79:1 / 6.46:1), white on deep light-mode hues.
+  readonly property color onAccent: Policy.luminance(accentInk) > 0.179 ? (lightSurface ? "#1a1b26" : surface) : "#ffffff"
+  readonly property color onDanger: Policy.luminance(dangerInk) > 0.179 ? (lightSurface ? "#1a1b26" : surface) : "#ffffff"
+  readonly property color accentHover: lightSurface ? Qt.darker(accentInk, 1.08) : Qt.tint(accentInk, Util.alpha("#ffffff", 0.12))
+
+  // Semantic soft (14% chip), wash (6% card tint), and line (30% tinted stroke).
+  readonly property color accentSoft: Qt.tint(cardSurface, Util.alpha(accentInk, 0.14))
+  readonly property color accentWash: Qt.tint(cardSurface, Util.alpha(accentInk, 0.06))
+  readonly property color accentLine: Qt.tint(cardSurface, Util.alpha(accentInk, 0.30))
+  readonly property color dangerSoft: Qt.tint(cardSurface, Util.alpha(dangerInk, 0.14))
+  readonly property color dangerWash: Qt.tint(cardSurface, Util.alpha(dangerInk, 0.06))
+  readonly property color dangerLine: Qt.tint(cardSurface, Util.alpha(dangerInk, 0.30))
+  readonly property color warnSoft: Qt.tint(cardSurface, Util.alpha(warnInk, 0.14))
+  readonly property color warnLine: Qt.tint(cardSurface, Util.alpha(warnInk, 0.30))
+  readonly property color okSoft: Qt.tint(cardSurface, Util.alpha(okInk, 0.14))
+  readonly property color okLine: Qt.tint(cardSurface, Util.alpha(okInk, 0.30))
+  readonly property color altSoft: Qt.tint(cardSurface, Util.alpha(altInk, 0.14))
+
   // Drawer chrome. Off = floating mode: no drawer box, cards sit on the wallpaper.
   readonly property bool showDrawerBackground: design.showDrawerBackground !== false
   readonly property string openAnimation: String(design.openAnimation || "Fan")
@@ -1282,7 +1347,12 @@ Item {
   readonly property color drawerFill: showDrawerBackground
     ? Qt.rgba(drawerBase.r, drawerBase.g, drawerBase.b, drawerBase.a * Math.max(0, Math.min(100, Number(design.drawerOpacity))) / 100)
     : "transparent"
-  readonly property color outline: design.border === "Custom" ? design.hex : design.border === "Accent" ? accentInk : Util.alpha(ink, design.border === "Subtle" ? 0.34 : 0.56)
+  readonly property color outline: {
+    if (design.border === "None") return "transparent"
+    if (design.border === "Custom") return Util.alpha(design.hex, 0.38)
+    if (design.border === "Accent") return accentLine
+    return lightSurface ? borderLine : hairline
+  }
 
   function markSeen() {
     lastSeen = Date.now()

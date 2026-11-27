@@ -7,19 +7,44 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-Item {
+FocusScope {
   id: root
+  activeFocusOnTab: true
+
+  // V3 centralized tokens from Service.qml
   readonly property color themeSurface: service ? service.surface : Commons.Color.popups.background
-  readonly property color themeInk: service ? service.ink : Commons.Color.popups.text
+  readonly property color surfaceBg: service ? service.cardSurface : themeSurface
+  readonly property color surfaceHoverBg: service ? service.hoverSurface : Qt.tint(surfaceBg, Util.alpha(textPrimary, 0.05))
+  readonly property color surfaceSelectedBg: service ? service.selectedSurface : Qt.tint(surfaceBg, Util.alpha(textPrimary, 0.08))
+  readonly property color wellBg: service ? service.wellSurface : Qt.darker(surfaceBg, 1.15)
+  readonly property color textPrimary: service ? service.ink : Commons.Color.popups.text
+  readonly property color textSecondary: service ? service.ink2 : Util.alpha(textPrimary, 0.72)
+  readonly property color textMuted: service ? service.ink3 : Util.alpha(textPrimary, 0.58)
+  readonly property color textDim: service ? service.ink4 : Util.alpha(textPrimary, 0.40)
   readonly property color themeOnAccent: service ? service.onAccent : Commons.Color.background
+  readonly property color themeOnDanger: service ? service.onDanger : themeOnAccent
   readonly property color themeDangerInk: service ? service.dangerInk : Commons.Color.urgent
   readonly property color themeAccentInk: service ? service.accentInk : Commons.Color.accent
+  readonly property color themeAccentHover: service ? service.accentHover : Qt.lighter(themeAccentInk, 1.08)
+  readonly property color accentSoft: service ? service.accentSoft : Util.alpha(themeAccentInk, 0.14)
+  readonly property color accentWash: service ? service.accentWash : Qt.tint(surfaceBg, Util.alpha(themeAccentInk, 0.06))
+  readonly property color accentLine: service ? service.accentLine : Util.alpha(themeAccentInk, 0.30)
+  readonly property color dangerSoft: service ? service.dangerSoft : Util.alpha(themeDangerInk, 0.14)
+  readonly property color dangerWash: service ? service.dangerWash : Qt.tint(surfaceBg, Util.alpha(themeDangerInk, 0.06))
+  readonly property color dangerLine: service ? service.dangerLine : Util.alpha(themeDangerInk, 0.30)
+  readonly property color hairline: service ? service.hairline : Util.alpha(textPrimary, 0.06)
+  readonly property color borderLine: service ? service.borderLine : Util.alpha(textPrimary, 0.10)
+  readonly property bool lightSurface: service ? service.lightSurface : false
+  readonly property string uiFont: service ? service.uiFont : "Adwaita Sans"
+  readonly property string monoFont: service ? service.monoFont : Style.font.family
+  readonly property string iconFont: service ? service.iconFont : Style.font.family
 
   property var entry: ({})
   property var service: null
   property var strings: null
   property double now: Date.now()
   property bool compact: false         // true in collapsed stack front or live toast
+  property bool compactChild: false    // true inside expanded stack drill-in (drops repeated app row)
   property bool showBody: true
   property bool showStackHint: false
   property int stackExtraCount: 0
@@ -68,8 +93,8 @@ Item {
   property bool previewOpen: false
   onEntryChanged: previewOpen = false
   signal cardClicked()
-  signal clearRequested()          // remove completely (banner and center)
-  signal hidePopupRequested()       // banner only: hide from screen, keep in center
+  signal clearRequested()
+  signal hidePopupRequested()
   signal snoozeRequested(int minutes)
   signal muteAppRequested()
   signal actionTriggered(string actionId)
@@ -83,32 +108,22 @@ Item {
   readonly property bool hasInlineReply: !!entry.hasInlineReply
   readonly property var codes: (entry && entry.codes && entry.codes.length !== undefined) ? entry.codes : []
   readonly property bool isInteractive: !entry.isMedia && isLive && (hasActions || hasInlineReply)
+  readonly property bool isApprovalCard: isCursorApproval || (isInteractive && !isCritical)
   readonly property bool replyOnly: hasInlineReply && !hasActions
   property bool replyOpen: false
   property string copiedCode: ""
   property bool copiedAll: false
   property string pressedEntryIdentity: ""
 
-  readonly property color surfaceBg: service ? service.cardSurface : root.themeSurface
-  readonly property color textPrimary: service ? service.ink : root.themeInk
-  readonly property color surfaceHoverBg: Qt.tint(surfaceBg, Util.alpha(textPrimary, 0.06))
-  readonly property color textSecondary: textMuted
-  readonly property color textMuted: service ? service.mutedInk : textPrimary
-  readonly property color borderNormal: isCritical && service ? service.dangerInk : service ? service.outline : textMuted
-  readonly property real cardRadius: Style.space(service ? service.design.radius : 10)
-  readonly property real inset: Style.space(service ? service.design.cardPadding : 11)
-  // Floating mode: no drawer box behind the card, so it carries its own elevation.
+  readonly property real cardRadius: Style.space(service && service.densityMetrics ? service.densityMetrics.radius : 12)
+  readonly property real inset: Style.space(service && service.densityMetrics ? service.densityMetrics.cardPadding : 14)
   readonly property bool floating: !isBanner && !!service && service.showDrawerBackground === false
-  readonly property color tileInk: isCritical ? themeDangerInk : themeAccentInk
-  readonly property bool hot: cardHover.hovered || snoozing || overflowOpen
-  // An approval or reply is waiting: keep those buttons alone on the row.
+  readonly property bool elevated: floating || isBanner
+  readonly property bool hot: cardHover.hovered || root.activeFocus || snoozing || overflowOpen || composing
   readonly property bool awaitingDecision: isLive && (hasInlineReply || (entry.actions && entry.actions.length > 1))
   readonly property string sourceKind: Policy.entrySource(entry)
-  // Copy, Snooze, Mute, Hide and Close live behind "…".
   property bool overflowOpen: false
 
-  // Actions: the latest run of a rule on this card (running first), pending
-  // AI approvals for it, and the rules that match it, which the "…" menu offers.
   readonly property var actionRuns: service && service.actionRunsByKey && entry.key ? (service.actionRunsByKey[entry.key] || []) : []
   readonly property var latestRun: {
     var runs = actionRuns
@@ -119,7 +134,6 @@ Item {
     var list = service && service.actionApprovals ? service.actionApprovals : []
     return list.filter(function(a) { return a.key === entry.key })
   }
-  // Evaluated only while the menu is open, so closed cards never start regex checks.
   readonly property var matchingRules: overflowOpen && service && typeof service.matchingActionsFor === "function" && entry.key
     ? service.matchingActionsFor(entry.key) : []
   property string actionNotice: ""
@@ -137,7 +151,6 @@ Item {
     onTriggered: root.actionNotice = ""
   }
 
-  // Card motion (hover fades) follows the drawer's Open animation setting.
   function motion(ms) { return service && typeof service.motion === "function" ? service.motion(ms) : Style.duration(ms) }
 
   function sendToAgent() {
@@ -147,63 +160,99 @@ Item {
     root.composing = false
   }
 
-  // Rounded pill used for every card action: ghost by default, tinted or filled accent.
-  component Pill: Rectangle {
-    id: pill
+  Keys.onPressed: function(event) {
+    if (event.key === Qt.Key_Delete && !root.isInteractive) {
+      root.clearRequested()
+      event.accepted = true
+    } else if (event.key === Qt.Key_Escape && (root.overflowOpen || root.snoozing || root.composing || root.previewOpen)) {
+      root.overflowOpen = false
+      root.snoozing = false
+      root.composing = false
+      root.previewOpen = false
+      event.accepted = true
+    } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && root.activeFocus && !replyInput.activeFocus && !instruction.activeFocus && !snoozeMinutes.activeFocus) {
+      if (root.isCursorApproval && root.isLive) {
+        root.actionTriggered("approve")
+      } else {
+        root.cardClicked()
+      }
+      event.accepted = true
+    }
+  }
+
+  // V3 Action button: primary (accent fill + dark surface ink), neutral (S3 fill + ink1),
+  // textOnly (quiet text button), dangerSoft (soft danger wash + danger ink), or ghost icon.
+  component V3Btn: Rectangle {
+    id: btn
     property string glyph: ""
     property string label: ""
-    property bool filled: false
-    property bool tinted: false
-    property bool danger: false
+    property string variant: "neutral" // primary | neutral | text | dangerSoft | icon
     property bool active: false
-    property bool iconOnly: false
     signal hit()
-    readonly property color tone: danger ? root.themeDangerInk : root.themeAccentInk
-    height: Style.space(24)
-    width: iconOnly ? height : pillRow.implicitWidth + Style.space(18)
-    radius: height / 2
-    color: filled ? (pillHover.hovered ? Qt.lighter(tone, 1.08) : tone)
-      : (tinted || active) ? Util.alpha(tone, pillHover.hovered ? 0.24 : 0.14)
-      : pillHover.hovered ? (danger ? Util.alpha(tone, 0.18) : Util.alpha(root.textPrimary, 0.12))
-      : Util.alpha(root.textPrimary, 0.05)
-    border.width: filled ? 0 : 1
-    border.color: (tinted || active) ? Util.alpha(tone, 0.45) : Util.alpha(root.textPrimary, pillHover.hovered ? 0.22 : 0.13)
+    activeFocusOnTab: true
+    readonly property bool isIcon: variant === "icon"
+    height: isIcon ? Style.space(24) : Style.space(28)
+    width: isIcon ? height : (variant === "text" ? btnRow.implicitWidth + Style.space(10) : btnRow.implicitWidth + Style.space(22))
+    radius: isIcon ? Style.space(6) : Style.space(7)
+    color: {
+      if (variant === "primary") return btnHover.hovered ? root.themeAccentHover : root.themeAccentInk
+      if (variant === "dangerSoft") return btnHover.hovered ? Qt.tint(root.dangerSoft, Util.alpha(root.themeDangerInk, 0.08)) : root.dangerSoft
+      if (variant === "text") return btnHover.hovered ? Util.alpha(root.textPrimary, 0.06) : "transparent"
+      if (isIcon) return (active || btnHover.hovered) ? root.surfaceSelectedBg : "transparent"
+      return (active || btnHover.hovered) ? Qt.tint(root.surfaceSelectedBg, Util.alpha(root.textPrimary, 0.06)) : root.surfaceSelectedBg
+    }
+    border.width: btn.activeFocus ? 2 : 0
+    border.color: Util.alpha(root.themeAccentInk, 0.65)
     Accessible.role: Accessible.Button
     Accessible.name: label
-    Behavior on color { ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+    Behavior on color { ColorAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
+    Keys.onReturnPressed: function(e) { e.accepted = true; btn.hit() }
+    Keys.onEnterPressed: function(e) { e.accepted = true; btn.hit() }
+    Keys.onSpacePressed: function(e) { e.accepted = true; btn.hit() }
     Row {
-      id: pillRow
+      id: btnRow
       anchors.centerIn: parent
-      spacing: Style.space(5)
+      spacing: Style.space(6)
       Text {
-        visible: pill.glyph.length > 0
+        visible: btn.glyph.length > 0
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
-        text: pill.glyph
-        color: pill.filled ? root.themeOnAccent : (pill.tinted || pill.active || (pill.danger && pillHover.hovered)) ? pill.tone : root.textPrimary
-        font.family: Style.font.family
+        text: btn.glyph
+        color: btn.variant === "primary" ? root.themeOnAccent
+          : btn.variant === "dangerSoft" ? root.themeDangerInk
+          : btn.isIcon ? (btn.active ? root.themeAccentInk : btnHover.hovered ? root.textPrimary : root.textMuted)
+          : root.textPrimary
+        font.family: root.iconFont
         font.pixelSize: Style.font.bodySmall
       }
       Text {
-        visible: !pill.iconOnly && pill.label.length > 0
+        visible: !btn.isIcon && btn.label.length > 0
         anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, Style.space(200))
+        elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: pill.label
-        color: pill.filled ? root.themeOnAccent : (pill.tinted || pill.active || (pill.danger && pillHover.hovered)) ? pill.tone : root.textPrimary
-        font.family: Style.font.family
+        text: btn.label
+        color: btn.variant === "primary" ? root.themeOnAccent
+          : btn.variant === "dangerSoft" ? root.themeDangerInk
+          : btn.variant === "text" ? (btnHover.hovered ? root.textPrimary : root.textSecondary)
+          : root.textPrimary
+        font.family: root.uiFont
         font.pixelSize: Style.font.bodySmall
-        font.weight: pill.filled || pill.tinted ? Font.DemiBold : Font.Medium
+        font.weight: btn.variant === "primary" ? Font.DemiBold : Font.Medium
       }
     }
-    HoverHandler { id: pillHover; cursorShape: Qt.PointingHandCursor }
+    HoverHandler { id: btnHover; cursorShape: Qt.PointingHandCursor }
     MouseArea {
       anchors.fill: parent
-      onClicked: function(mouse) { mouse.accepted = true; pill.hit() }
+      onClicked: function(mouse) { mouse.accepted = true; btn.hit() }
     }
   }
 
   implicitHeight: cardRect.implicitHeight
   height: implicitHeight
+
+  Accessible.role: Accessible.ListItem
+  Accessible.name: (entry.app ? String(entry.app) + ": " : "") + String(entry.summary || "")
 
   function t(key, fallback) {
     if (!strings) return fallback || key
@@ -283,61 +332,67 @@ Item {
     onTriggered: root.copiedCode = ""
   }
 
-  // Elevation for floating mode: two soft offset layers under the card.
+  // Soft elevation shadow for floating mode and live banners.
   Rectangle {
-    visible: root.floating
+    visible: root.elevated
     anchors.fill: cardRect
-    anchors.topMargin: Style.space(2)
-    anchors.bottomMargin: -Style.space(6)
-    anchors.leftMargin: Style.space(2)
-    anchors.rightMargin: Style.space(2)
+    anchors.topMargin: Style.space(3)
+    anchors.bottomMargin: -Style.space(7)
+    anchors.leftMargin: Style.space(3)
+    anchors.rightMargin: Style.space(3)
     radius: root.cardRadius + Style.space(2)
-    color: Qt.rgba(0, 0, 0, 0.14)
+    color: root.lightSurface ? Qt.rgba(0.08, 0.10, 0.20, 0.08) : Qt.rgba(0, 0, 0, 0.24)
   }
   Rectangle {
-    visible: root.floating
+    visible: root.elevated
     anchors.fill: cardRect
     anchors.topMargin: Style.space(1)
     anchors.bottomMargin: -Style.space(2)
     radius: root.cardRadius
-    color: Qt.rgba(0, 0, 0, 0.22)
+    color: root.lightSurface ? Qt.rgba(0.08, 0.10, 0.20, 0.05) : Qt.rgba(0, 0, 0, 0.18)
   }
 
   Rectangle {
     id: cardRect
     anchors.left: parent.left
     anchors.right: parent.right
-    implicitHeight: bodyRow.implicitHeight + 2 * root.inset
+    implicitHeight: contentCol.implicitHeight + 2 * root.inset + (toastProgressBar.visible ? Style.space(3) : 0)
     radius: root.cardRadius
-    color: root.isCritical
-      ? Qt.tint(root.surfaceBg, Util.alpha(root.themeDangerInk, cardHover.hovered ? 0.15 : 0.10))
-      : cardHover.hovered ? root.surfaceHoverBg : root.surfaceBg
-    border.width: root.service ? root.service.design.thickness : 1
-    border.color: root.isCritical
-      ? Util.alpha(root.themeDangerInk, cardHover.hovered ? 0.55 : 0.38)
-      : cardHover.hovered ? Qt.tint(root.borderNormal, Util.alpha(root.textPrimary, 0.22)) : root.borderNormal
+    clip: true
+    color: {
+      if (root.isCritical) return cardHover.hovered ? Qt.tint(root.dangerWash, Util.alpha(root.textPrimary, 0.03)) : root.dangerWash
+      if (root.isApprovalCard) return cardHover.hovered ? Qt.tint(root.accentWash, Util.alpha(root.textPrimary, 0.03)) : root.accentWash
+      return cardHover.hovered ? root.surfaceHoverBg : root.surfaceBg
+    }
+    border.width: {
+      if (root.activeFocus) return 2
+      if (root.isCritical || root.isApprovalCard || root.elevated || root.lightSurface) return 1
+      return (root.service && root.service.design && root.service.design.border === "None") ? 0 : 1
+    }
+    border.color: {
+      if (root.activeFocus) return Util.alpha(root.themeAccentInk, 0.65)
+      if (root.isCritical) return root.dangerLine
+      if (root.isApprovalCard) return root.accentLine
+      if (root.elevated) return root.borderLine
+      return root.service ? root.service.outline : root.hairline
+    }
 
     Behavior on color {
-      ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic }
-    }
-    Behavior on border.color {
-      ColorAnimation { duration: root.motion(120); easing.type: Easing.OutCubic }
+      ColorAnimation { duration: root.motion(110); easing.type: Easing.OutCubic }
     }
 
     HoverHandler {
       id: cardHover
     }
 
-    // Urgent rail
+    // Critical left rail: clipped cleanly inside card radius.
     Rectangle {
       visible: root.isCritical
-      x: Math.max(1, cardRect.border.width)
-      anchors.top: parent.top
-      anchors.bottom: parent.bottom
-      anchors.topMargin: Math.round(root.cardRadius * 0.7)
-      anchors.bottomMargin: Math.round(root.cardRadius * 0.7)
+      x: 0
+      y: Style.space(10)
+      height: parent.height - Style.space(20)
       width: Style.space(3)
-      radius: width / 2
+      radius: Style.space(2)
       color: root.themeDangerInk
     }
 
@@ -348,7 +403,7 @@ Item {
         root.pressedEntryIdentity = root.entryIdentity
         if (mouse.button === Qt.RightButton) {
           if (root.isBanner) root.hidePopupRequested()
-          else root.clearRequested()
+          else if (!root.isInteractive) root.clearRequested()
         }
       }
       onClicked: function(mouse) {
@@ -362,198 +417,170 @@ Item {
       }
     }
 
-    Row {
-      id: bodyRow
-      x: root.inset
-      y: root.inset
-      width: parent.width - 2 * root.inset
-      spacing: Style.space(10)
-
-    // App icon tile
-    Rectangle {
-      id: iconBox
-      width: Style.space(32)
-      height: width
-      radius: Style.space(9)
-      // Neutral tile; only critical notifications tint it.
-      color: root.isCritical ? Util.alpha(root.themeDangerInk, 0.15) : Util.alpha(root.textPrimary, 0.06)
-      border.width: 1
-      border.color: root.isCritical ? Util.alpha(root.themeDangerInk, 0.3) : Util.alpha(root.textPrimary, 0.10)
-      clip: true
-
-      Image {
-        id: appImg
-        anchors.fill: parent
-        anchors.margins: Style.space(5)
-        source: root.iconSource()
-        fillMode: Image.PreserveAspectFit
-        asynchronous: true
-        cache: false
-        sourceSize.width: Style.space(44)
-        sourceSize.height: Style.space(44)
-        visible: status === Image.Ready
-      }
-
-      Text {
-        anchors.centerIn: parent
-        visible: appImg.status !== Image.Ready
-        textFormat: Text.PlainText
-        text: root.isCritical ? "!" : root.appInitial()
-        color: root.isCritical ? root.themeDangerInk : root.textMuted
-        font.family: Style.font.family
-        font.pixelSize: Style.font.subtitle
-        font.bold: true
-      }
-    }
-
     Column {
       id: contentCol
-      width: bodyRow.width - iconBox.width - bodyRow.spacing
-      spacing: Style.space(4)
+      x: root.inset + (root.isCritical ? Style.space(4) : 0)
+      y: root.inset
+      width: parent.width - 2 * root.inset - (root.isCritical ? Style.space(4) : 0)
+      spacing: Style.space(6)
 
-      // Meta row: unread dot + APP NAME + stack count, trailing time / close
+      // Row 1: 22px app tile + app name + tag/stack count + fixed top-right timestamp
+      // with hover/focus-within action cluster (✦ ··· ×) appearing just left of the timestamp.
       Item {
         id: headerRow
+        visible: !root.compactChild
         width: parent.width
-        height: Style.space(18)
+        height: Style.space(22)
 
         Row {
+          id: leftMeta
           anchors.left: parent.left
-          anchors.right: trailingMeta.left
+          anchors.right: rightMetaCluster.left
           anchors.rightMargin: Style.space(8)
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(6)
+          spacing: Style.space(7)
 
-          // App name, then its source when useful ("GitHub · Webhook").
+          // Fixed S3 icon plate so dark logos (e.g. Linear) remain legible.
+          Rectangle {
+            id: iconBox
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(22)
+            height: width
+            radius: Style.space(6)
+            color: root.isCritical ? root.dangerSoft : root.isApprovalCard ? root.accentSoft : root.surfaceSelectedBg
+            clip: true
+
+            Image {
+              id: appImg
+              anchors.fill: parent
+              anchors.margins: Style.space(3)
+              source: root.iconSource()
+              fillMode: Image.PreserveAspectFit
+              asynchronous: true
+              cache: false
+              sourceSize.width: Style.space(32)
+              sourceSize.height: Style.space(32)
+              visible: status === Image.Ready
+            }
+
+            Text {
+              anchors.centerIn: parent
+              visible: appImg.status !== Image.Ready
+              textFormat: Text.PlainText
+              text: root.isCritical ? "!" : root.appInitial()
+              color: root.isCritical ? root.themeDangerInk : root.isApprovalCard ? root.themeAccentInk : root.textPrimary
+              font.family: root.uiFont
+              font.pixelSize: Style.font.caption
+              font.weight: Font.Bold
+            }
+          }
+
           Text {
             id: appLabel
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width - (sourceLabel.visible ? sourceLabel.implicitWidth + parent.spacing : 0)
-              - (stackChip.visible ? stackChip.width + parent.spacing : 0))
+            width: Math.min(implicitWidth, Math.max(Style.space(40), leftMeta.width - iconBox.width - metaTag.width - Style.space(18)))
             textFormat: Text.PlainText
             text: String(entry.app || "System")
-            color: root.textMuted
-            font.family: Style.font.family
+            color: root.textSecondary
+            font.family: root.uiFont
             font.pixelSize: Style.font.caption
-            font.weight: Font.DemiBold
+            font.weight: Font.Medium
             elide: Text.ElideRight
           }
-          Text {
-            id: sourceLabel
-            visible: root.sourceKind === "webhook"
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: "\u00b7 " + root.t("source.webhook", "Webhook")
-            color: root.textMuted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-          }
 
-          // Stack indicator: layers glyph + total count + chevron (click card to drill in)
-          Rectangle {
-            id: stackChip
-            visible: root.showStackHint && root.stackExtraCount > 0
+          Row {
+            id: metaTag
             anchors.verticalCenter: parent.verticalCenter
-            height: Style.space(18)
-            width: stackChipRow.implicitWidth + Style.space(12)
-            radius: height / 2
-            color: root.stackHasPendingAsk ? root.themeAccentInk : Util.alpha(root.themeAccentInk, 0.14)
-            border.width: root.stackHasPendingAsk ? 0 : 1
-            border.color: Util.alpha(root.themeAccentInk, 0.40)
-            Accessible.role: Accessible.StaticText
-            Accessible.name: (root.stackExtraCount + 1) + " notifications in this stack"
-            Row {
-              id: stackChipRow
-              anchors.centerIn: parent
-              spacing: Style.space(3)
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: "\u{f09fe}" // md-layers-outline
-                color: root.stackHasPendingAsk ? root.themeOnAccent : root.themeAccentInk
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
+            spacing: Style.space(5)
+            visible: root.isApprovalCard || root.isCritical || root.sourceKind === "webhook" || (root.showStackHint && root.stackExtraCount > 0)
+
+            Rectangle {
+              visible: root.isApprovalCard
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(6)
+              height: width
+              radius: width / 2
+              color: root.themeAccentInk
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: {
+                if (root.isApprovalCard) return root.t("status.needsApproval", "Needs approval")
+                if (root.isCritical) return "\u00b7 " + root.t("status.critical", "Critical")
+                if (root.showStackHint && root.stackExtraCount > 0) return "\u00b7 " + Commons.I18n.formatNumber(root.stackExtraCount + 1)
+                if (root.sourceKind === "webhook") return "\u00b7 " + root.t("source.webhook", "Webhook")
+                return ""
               }
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: Commons.I18n.formatNumber(root.stackExtraCount + 1)
-                color: root.stackHasPendingAsk ? root.themeOnAccent : root.themeAccentInk
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.weight: Font.Bold
-              }
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: "\u{f0142}" // md-chevron-right
-                color: root.stackHasPendingAsk ? root.themeOnAccent : root.themeAccentInk
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
+              color: root.isApprovalCard || root.stackHasPendingAsk ? root.themeAccentInk
+                : root.isCritical ? root.themeDangerInk : root.textMuted
+              font.family: root.uiFont
+              font.pixelSize: Style.font.caption
+              font.weight: (root.isApprovalCard || root.isCritical || root.stackHasPendingAsk) ? Font.DemiBold : Font.Medium
+              font.features: ({ "tnum": 1 })
             }
           }
         }
 
-        Item {
-          id: trailingMeta
+        // Right cluster: hover/focus-within icons (✦ ··· ×) sit LEFT of the fixed timestamp.
+        Row {
+          id: rightMetaCluster
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          width: Math.max(timeLabel.implicitWidth, closeDot.width)
-          height: parent.height
+          spacing: Style.space(4)
+
+          Row {
+            id: hoverCluster
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2)
+            opacity: root.hot ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
+
+            V3Btn {
+              visible: !entry.isMedia && !root.isCritical && !root.isApprovalCard
+              variant: "icon"
+              glyph: "\u{f0674}"
+              label: root.t("action.sendToAi", "Send to AI")
+              active: root.composing
+              onHit: root.composing = !root.composing
+            }
+            V3Btn {
+              variant: "icon"
+              glyph: "\u{f01d8}"
+              label: root.t("action.more", "More actions")
+              active: root.overflowOpen
+              onHit: root.overflowOpen = !root.overflowOpen
+            }
+            V3Btn {
+              variant: "icon"
+              glyph: "\u{f0156}"
+              label: root.showStackHint && root.stackExtraCount > 0 ? "Close group" : "Close notification"
+              onHit: root.clearRequested()
+            }
+          }
 
           Text {
             id: timeLabel
-            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            opacity: cardHover.hovered ? 0 : 1
-            Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
+            leftPadding: Style.space(4)
             textFormat: Text.PlainText
             text: root.formatAgo()
             color: root.textMuted
-            font.family: Style.font.family
+            font.family: root.uiFont
             font.pixelSize: Style.font.caption
-          }
-
-          // Round close, fades in over the timestamp on hover
-          Rectangle {
-            id: closeDot
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(20)
-            height: width
-            radius: width / 2
-            opacity: cardHover.hovered ? 1 : 0
-            visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: root.motion(120); easing.type: Easing.OutCubic } }
-            color: closeDotHover.hovered ? Util.alpha(root.themeDangerInk, 0.22) : Util.alpha(root.textPrimary, 0.10)
-            border.width: 1
-            border.color: Util.alpha(root.textPrimary, 0.14)
-            Accessible.role: Accessible.Button
-            Accessible.name: "Close notification"
-            HoverHandler { id: closeDotHover; cursorShape: Qt.PointingHandCursor }
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u{f0156}" // md-close
-              color: closeDotHover.hovered ? root.themeDangerInk : root.textPrimary
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-            }
-            MouseArea {
-              anchors.fill: parent
-              onClicked: function(mouse) {
-                mouse.accepted = true
-                root.clearRequested()
-              }
-            }
+            font.features: ({ "tnum": 1 })
           }
         }
       }
+
+      // Main title + body + optional media thumbnail
       Row {
         width: parent.width
         layoutDirection: entry.isMedia ? Qt.LeftToRight : Qt.RightToLeft
-        spacing: thumb.visible ? Style.space(8) : 0
+        spacing: thumb.visible ? Style.space(10) : 0
+
         Loader {
           id: thumb
           active: !!(root.service && root.service.showMediaThumbnails && root.showBody && !root.codes.length && entry.mediaKind)
@@ -569,92 +596,128 @@ Item {
             }
           }
         }
-      Column {
-        width: parent.width - (thumb.visible ? thumb.width + parent.spacing : 0)
-        spacing: Style.space(3)
 
-        // Small unread dot beside the title; the card itself stays neutral.
-        Item {
-          width: parent.width
-          height: titleText.implicitHeight
-          visible: titleText.text.length > 0
+        Column {
+          width: parent.width - (thumb.visible ? thumb.width + parent.spacing : 0)
+          spacing: Style.space(4)
+
+          // Title row (read/unread dimming: unread = ink1 DemiBold, read = ink2 Medium — no blue dots!)
+          Item {
+            width: parent.width
+            height: titleText.implicitHeight
+            visible: titleText.text.length > 0
+
+            Text {
+              id: titleText
+              width: parent.width - (compactChildTime.visible ? compactChildTime.implicitWidth + Style.space(8) : 0)
+              textFormat: Text.PlainText
+              text: String(entry.summary || "")
+              color: (root.unread || root.isInteractive || root.isCritical || root.isBanner) ? root.textPrimary : root.textSecondary
+              font.family: root.uiFont
+              font.pixelSize: Style.font.body
+              font.weight: (root.unread || root.isInteractive || root.isCritical || root.isBanner) ? Font.DemiBold : Font.Medium
+              wrapMode: Text.Wrap
+              maximumLineCount: entry.isMedia ? 1 : 2
+              elide: Text.ElideRight
+            }
+
+            Text {
+              id: compactChildTime
+              visible: root.compactChild
+              anchors.right: parent.right
+              anchors.top: parent.top
+              textFormat: Text.PlainText
+              text: root.formatAgo()
+              color: root.textMuted
+              font.family: root.uiFont
+              font.pixelSize: Style.font.caption
+              font.features: ({ "tnum": 1 })
+            }
+          }
+
+          // Cursor approval command block renders in a mono well for clear separation from prose.
           Rectangle {
-            id: unreadDot
-            visible: root.unread || root.isInteractive
-            y: Math.max(0, (titleMetrics.height - height) / 2)
-            width: Style.space(7)
-            height: width
-            radius: width / 2
-            color: root.tileInk
-            Accessible.role: Accessible.StaticText
-            Accessible.name: root.isInteractive ? "Needs a response" : "Unread"
+            visible: root.showBody && root.isCursorApproval && String(entry.body || "").length > 0
+            width: parent.width
+            height: cmdText.implicitHeight + Style.space(14)
+            radius: Style.space(7)
+            color: root.wellBg
+            border.width: 1
+            border.color: root.hairline
+            Text {
+              id: cmdText
+              x: Style.space(10)
+              y: Style.space(7)
+              width: parent.width - Style.space(20)
+              textFormat: Text.PlainText
+              text: String(entry.body || "")
+              color: root.textPrimary
+              font.family: root.monoFont
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WrapAnywhere
+              maximumLineCount: 4
+              elide: Text.ElideRight
+            }
           }
-          FontMetrics { id: titleMetrics; font: titleText.font }
+
+          // Standard notification body prose in Adwaita Sans ink2.
           Text {
-            id: titleText
-            x: unreadDot.visible ? unreadDot.width + Style.space(7) : 0
-            width: parent.width - x
+            width: parent.width
             textFormat: Text.PlainText
-            text: String(entry.summary || "")
-            color: root.textPrimary
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-          font.weight: Font.DemiBold
-          wrapMode: Text.Wrap
-          maximumLineCount: entry.isMedia ? 1 : 2
-          elide: Text.ElideRight
+            text: String(entry.body || "")
+            visible: root.showBody && !root.isCursorApproval && text.length > 0
+            color: root.textSecondary
+            font.family: root.uiFont
+            font.pixelSize: Style.font.bodySmall
+            lineHeight: 1.25
+            wrapMode: Text.Wrap
+            maximumLineCount: entry.isMedia ? 1 : root.compact ? 2 : 4
+            elide: Text.ElideRight
+          }
+
+          Text {
+            visible: !entry.isMedia && Number(entry.updateCount || 0) > 1
+            textFormat: Text.PlainText
+            text: root.strings
+              ? root.strings.tn("updatedCount", Number(entry.updateCount)).arg(Commons.I18n.formatNumber(Number(entry.updateCount)))
+              : ("Updated " + Number(entry.updateCount) + " times")
+            color: root.textMuted
+            font.family: root.uiFont
+            font.pixelSize: Style.font.caption
+            font.features: ({ "tnum": 1 })
           }
         }
-
-        Text {
-          width: parent.width
-          textFormat: Text.PlainText
-          text: String(entry.body || "")
-          visible: root.showBody && text.length > 0
-          color: root.textSecondary
-          opacity: 0.92
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          wrapMode: Text.Wrap
-          maximumLineCount: entry.isMedia ? 1 : root.compact ? 2 : 5
-          elide: Text.ElideRight
-        }
-
-        // Coalesced counter pill (e.g. "Updated 8 times"). A single update is
-        // just the latest version of the card, so the pill starts at two.
-        Text {
-          visible: !entry.isMedia && Number(entry.updateCount || 0) > 1
-          textFormat: Text.PlainText
-          text: root.strings
-            ? root.strings.tn("updatedCount", Number(entry.updateCount)).arg(Commons.I18n.formatNumber(Number(entry.updateCount)))
-            : ("Updated " + Number(entry.updateCount) + " times")
-          color: root.themeAccentInk
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-        }
       }
 
-      }
+      // Expandable image preview
       Loader {
         width: parent.width
         active: root.previewOpen && thumb.visible
         visible: active
         sourceComponent: Column {
+          spacing: Style.space(6)
           SizedImage {
             width: parent.width
             height: Math.min(width * 0.62, Style.space(240))
             url: thumb.item.sources[thumb.item.failed] || ""
             crop: false
-            MouseArea { anchors.fill: parent; onClicked: root.previewOpen = false }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              Accessible.role: Accessible.Button
+              Accessible.name: "Close image preview"
+              onClicked: root.previewOpen = false
+            }
           }
-          Button {
+          V3Btn {
             visible: Policy.isOpenableImage(entry.mediaFile)
-            text: root.strings ? root.strings.t("action.openImage") : "Open"
-            onClicked: Quickshell.execDetached(["xdg-open", entry.mediaFile])
+            label: root.strings ? root.strings.t("action.openImage") : "Open"
+            onHit: Quickshell.execDetached(["xdg-open", entry.mediaFile])
           }
         }
       }
-      // 2FA verification code quick-copy chip
+
+      // 2FA verification code quick-copy chip (mono + tabular figures in well)
       Flow {
         width: parent.width
         spacing: Style.space(6)
@@ -663,98 +726,97 @@ Item {
         Repeater {
           model: root.codes
           delegate: Rectangle {
+            id: otpChip
             required property string modelData
-            height: Style.space(24)
-            width: codeRow.implicitWidth + Style.space(14)
-            radius: Style.space(6)
-            color: root.copiedCode === modelData
-              ? Util.alpha(root.themeAccentInk, 0.28)
-              : Util.alpha(root.textPrimary, 0.09)
-            border.width: 1
-            border.color: Util.alpha(root.themeAccentInk, 0.4)
-
+            activeFocusOnTab: true
+            height: Style.space(28)
+            width: codeRow.implicitWidth + Style.space(18)
+            radius: Style.space(7)
+            color: root.copiedCode === modelData ? root.accentSoft : otpHover.hovered ? root.surfaceSelectedBg : root.wellBg
+            border.width: otpChip.activeFocus ? 2 : 1
+            border.color: otpChip.activeFocus ? Util.alpha(root.themeAccentInk, 0.65) : root.copiedCode === modelData ? root.accentLine : root.borderLine
+            Accessible.role: Accessible.Button
+            Accessible.name: root.t("action.copyCode", "Copy %1").arg(modelData)
+            function copyNow() {
+              if (root.service && typeof root.service.copyText === "function") root.service.copyText(modelData)
+              root.copiedCode = modelData
+              copyFeedbackTimer.restart()
+            }
+            Keys.onReturnPressed: function(e) { e.accepted = true; copyNow() }
+            Keys.onSpacePressed: function(e) { e.accepted = true; copyNow() }
             Row {
               id: codeRow
               anchors.centerIn: parent
-              spacing: Style.space(4)
+              spacing: Style.space(6)
               Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.copiedCode === modelData ? "\u{f012c}" : "\u{f018f}"
+                color: root.themeAccentInk
+                font.family: root.iconFont
+                font.pixelSize: Style.font.caption
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: root.copiedCode === modelData
                   ? root.t("action.copied", "Copied")
                   : root.t("action.copyCode", "Copy %1").arg(modelData)
                 color: root.textPrimary
-                font.family: Style.font.family
+                font.family: root.monoFont
                 font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
+                font.weight: Font.DemiBold
+                font.features: ({ "tnum": 1 })
               }
             }
-
+            HoverHandler { id: otpHover; cursorShape: Qt.PointingHandCursor }
             MouseArea {
               anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: function(mouse) {
-                mouse.accepted = true
-                if (root.service && typeof root.service.copyText === "function") {
-                  root.service.copyText(modelData)
-                }
-                root.copiedCode = modelData
-                copyFeedbackTimer.restart()
-              }
+              onClicked: function(mouse) { mouse.accepted = true; otpChip.copyNow() }
             }
           }
         }
       }
 
-      // One quiet status line for this card's latest action run.
-      Rectangle {
-        id: runPill
+      // Quiet borderless status footnote for the latest rule run (replaces bordered runPill).
+      Row {
+        id: runFootnote
         readonly property var run: root.latestRun
         readonly property string status: run ? String(run.status) : ""
-        readonly property color tone: status === "failed" ? root.themeDangerInk : status === "completed" ? root.textMuted : root.themeAccentInk
+        readonly property color tone: status === "failed" ? root.themeDangerInk : status === "running" ? root.themeAccentInk : root.textMuted
         visible: !!run || root.actionNotice.length > 0
-        width: Math.min(parent.width, runPillRow.implicitWidth + Style.space(16))
-        height: Style.space(22)
-        radius: height / 2
-        color: Util.alpha(runPill.tone, status === "completed" || !run ? 0.06 : 0.10)
-        border.width: 1
-        border.color: Util.alpha(runPill.tone, status === "completed" || !run ? 0.16 : 0.32)
+        width: parent.width
+        spacing: Style.space(6)
         Accessible.role: Accessible.StaticText
-        Accessible.name: runPillText.text
-        Row {
-          id: runPillRow
-          x: Style.space(8)
+        Accessible.name: runFootnoteTxt.text
+        Text {
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(5)
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: !runPill.run ? "\u{f140c}"
-              : runPill.status === "running" ? "\u{f0996}" // md-progress-clock
-              : runPill.status === "failed" ? "\u{f05d6}" // md-alert-circle-outline
-              : "\u{f012c}" // md-check
-            color: runPill.tone
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-          }
-          Text {
-            id: runPillText
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, runPill.parent.width - Style.space(40))
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            text: root.actionNotice.length > 0 ? root.actionNotice
-              : !runPill.run ? ""
-              : String(runPill.run.ruleName || "") + " · " + (runPill.status === "running" ? root.t("actionRun.running", "Running")
-                : String(runPill.run.message || "") || (runPill.status === "failed" ? root.t("actionRun.failed", "Failed") : root.t("actionRun.completed", "Done")))
-            color: runPill.status === "failed" && !root.actionNotice ? root.themeDangerInk : root.textMuted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            font.weight: Font.Medium
-          }
+          textFormat: Text.PlainText
+          text: !runFootnote.run ? "\u{f140c}"
+            : runFootnote.status === "running" ? "\u{f0996}"
+            : runFootnote.status === "failed" ? "\u{f05d6}"
+            : "\u{f0674}"
+          color: runFootnote.tone
+          font.family: root.iconFont
+          font.pixelSize: Style.font.caption
+        }
+        Text {
+          id: runFootnoteTxt
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width - Style.space(20)
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+          text: root.actionNotice.length > 0 ? root.actionNotice
+            : !runFootnote.run ? ""
+            : String(runFootnote.run.ruleName || "") + " · " + (runFootnote.status === "running" ? root.t("actionRun.running", "Running")
+              : String(runFootnote.run.message || "") || (runFootnote.status === "failed" ? root.t("actionRun.failed", "Failed") : root.t("actionRun.completed", "Done")))
+          color: runFootnote.status === "failed" && !root.actionNotice ? root.themeDangerInk : root.textMuted
+          font.family: root.uiFont
+          font.pixelSize: Style.font.caption
         }
       }
 
-      // Pending AI approvals for this card: what will be sent, then Approve / Deny.
+      // Pending AI rule approvals for this card
       Repeater {
         model: root.approvals
         delegate: Rectangle {
@@ -762,10 +824,10 @@ Item {
           required property var modelData
           width: parent.width
           height: approvalCol.implicitHeight + Style.space(16)
-          radius: Style.space(10)
-          color: Util.alpha(root.themeAccentInk, 0.08)
+          radius: Style.space(8)
+          color: root.accentSoft
           border.width: 1
-          border.color: Util.alpha(root.themeAccentInk, 0.45)
+          border.color: root.accentLine
           readonly property string instruction: {
             var lines = String(modelData.prompt || "").split("\n")
             for (var i = 0; i < lines.length; i++) if (lines[i].indexOf("User instruction: ") === 0) return lines[i].slice(18)
@@ -781,9 +843,9 @@ Item {
               width: parent.width
               textFormat: Text.PlainText
               elide: Text.ElideRight
-              text: "\u{f0674}  " + root.t("approval.title", "Send to AI · %1").arg(String(approvalBox.modelData.rule ? approvalBox.modelData.rule.name : ""))
+              text: root.t("approval.title", "Send to AI · %1").arg(String(approvalBox.modelData.rule ? approvalBox.modelData.rule.name : ""))
               color: root.themeAccentInk
-              font.family: Style.font.family
+              font.family: root.uiFont
               font.pixelSize: Style.font.bodySmall
               font.weight: Font.DemiBold
             }
@@ -795,22 +857,22 @@ Item {
               maximumLineCount: 3
               elide: Text.ElideRight
               text: approvalBox.instruction
-              color: root.textMuted
-              font.family: Style.font.family
+              color: root.textSecondary
+              font.family: root.uiFont
               font.pixelSize: Style.font.caption
             }
             Row {
               spacing: Style.space(6)
-              Pill {
-                filled: true
-                glyph: "\u{f012c}"
+              V3Btn {
+                variant: "primary"
                 label: root.t("approval.approve", "Approve")
                 onHit: {
                   var err = root.service ? root.service.approveAction(approvalBox.modelData.approvalId) : ""
                   if (err) { root.actionNotice = err; actionNoticeTimer.restart() }
                 }
               }
-              Pill {
+              V3Btn {
+                variant: "neutral"
                 label: root.t("approval.deny", "Deny")
                 onHit: if (root.service) root.service.denyAction(approvalBox.modelData.approvalId)
               }
@@ -819,63 +881,63 @@ Item {
         }
       }
 
-      // Send-to-agent composer
+      // Send-to-AI inline composer (opened via hover ✦ or ··· menu)
       Rectangle {
         visible: root.composing
         width: parent.width
         height: composerCol.implicitHeight + Style.space(16)
-        radius: Style.space(10)
-        color: Util.alpha(root.textPrimary, 0.05)
+        radius: Style.space(8)
+        color: root.wellBg
         border.width: 1
-        border.color: Util.alpha(root.themeAccentInk, 0.35)
+        border.color: root.accentLine
         Column {
           id: composerCol
-          x: Style.space(8)
+          x: Style.space(10)
           y: Style.space(8)
-          width: parent.width - Style.space(16)
+          width: parent.width - Style.space(20)
           spacing: Style.space(6)
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: "\u{f0674}  Send to Agent \u00b7 Page " + (entry.sourcePage || "unknown")
+            text: "Send to AI · Page " + (entry.sourcePage || "unknown")
             color: root.themeAccentInk
-            font.family: Style.font.family
+            font.family: root.uiFont
             font.pixelSize: Style.font.bodySmall
             font.weight: Font.DemiBold
             elide: Text.ElideRight
-          }
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            wrapMode: Text.WrapAnywhere
-            maximumLineCount: 4
-            elide: Text.ElideRight
-            color: root.textMuted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            text: (entry.app || "") + " \u00b7 " + (entry.summary || "") + "\n" + (entry.body || "")
           }
           ComboBox { id: picker; width: parent.width; model: root.skills; popup.height: Style.space(168); popup.popupType: Popup.Item; Accessible.name: "Skill" }
           TextField {
             id: instruction
             width: parent.width
             maximumLength: 4000
-            placeholderText: "What should the agent do? (Enter to send)"
-            // Enter / Return sends straight away and closes the composer.
+            color: root.textPrimary
+            placeholderTextColor: root.textMuted
+            font.family: root.uiFont
+            font.pixelSize: Style.font.bodySmall
+            placeholderText: "What should the AI do? (Enter to send)…"
+            Accessible.name: "Instruction for AI"
+            background: Rectangle {
+              radius: Style.space(6)
+              color: root.surfaceBg
+              border.width: instruction.activeFocus ? 2 : 1
+              border.color: instruction.activeFocus ? root.themeAccentInk : root.borderLine
+            }
             Keys.onReturnPressed: function(event) { event.accepted = true; root.sendToAgent() }
             Keys.onEnterPressed: function(event) { event.accepted = true; root.sendToAgent() }
             Keys.onEscapePressed: root.composing = false
           }
           Row {
             spacing: Style.space(6)
-            Pill {
-              filled: true
+            V3Btn {
+              variant: "primary"
               glyph: "\u{f0674}"
-              label: "Send to default agent"
+              label: "Send to AI"
               opacity: !discover.running && picker.currentIndex >= 0 ? 1 : 0.5
               onHit: root.sendToAgent()
             }
-            Pill {
+            V3Btn {
+              variant: "text"
               label: "Cancel"
               onHit: root.composing = false
             }
@@ -883,28 +945,24 @@ Item {
         }
       }
 
-      // Action row: live actions (Approve / Decline / Open / custom), the Reply
-      // toggle, and Send to AI, with "…" on the right for everything else.
-      Item {
-        id: actionRow
-        visible: !entry.isMedia || actionsFlow.hasLiveActions
-        width: parent.width
-        height: Math.max(actionsFlow.implicitHeight, moreBtn.height) + Style.space(4)
-
+      // Action row: ONLY rendered when this card genuinely has actions (live actions,
+      // Cursor Open fallback, or critical Diagnose). Passive cards have zero buttons at rest!
       Flow {
         id: actionsFlow
         readonly property bool hasLiveActions: root.isLive && (root.hasActions || (root.hasInlineReply && !root.replyOnly && !root.replyOpen))
-        y: Style.space(4)
-        width: parent.width - moreBtn.width - Style.space(8)
-        spacing: Style.space(6)
+        readonly property bool showOpenCursor: root.isCursorApproval && !root.isLive && !!root.service
+        readonly property bool showDiagnose: root.isCritical && !entry.isMedia && !root.awaitingDecision
+        visible: hasLiveActions || showOpenCursor || showDiagnose
+        width: parent.width
+        spacing: Style.space(8)
+        topPadding: Style.space(2)
 
         Repeater {
           model: (root.isLive && entry && entry.actions && entry.actions.length > 0) ? entry.actions : []
-          delegate: Rectangle {
+          delegate: V3Btn {
             id: actBtn
             required property var modelData
             required property int index
-
             readonly property string actId: String(modelData.id || "")
             readonly property string actLabel: {
               if (root.isCursorApproval && actId === "approve") return root.t("action.allow", "Allow")
@@ -913,116 +971,42 @@ Item {
             }
             readonly property bool isDecline: /^(decline|deny|reject|cancel|no)$/i.test(actId) || /^(decline|deny|reject)$/i.test(actLabel)
             readonly property bool isPrimary: !isDecline && (index === 0 || /^(approve|accept|allow|yes|ok|confirm)$/i.test(actId))
-
-            height: Style.space(26)
-            width: actText.implicitWidth + Style.space(20)
-            radius: height / 2
-            color: {
-              if (isPrimary) return actHover.hovered ? Qt.lighter(root.themeAccentInk, 1.08) : root.themeAccentInk
-              if (isDecline) return actHover.hovered ? Util.alpha(root.themeDangerInk, 0.22) : Util.alpha(root.themeDangerInk, 0.10)
-              return actHover.hovered ? Util.alpha(root.textPrimary, 0.14) : Util.alpha(root.textPrimary, 0.08)
-            }
-            border.width: isPrimary ? 0 : 1
-            border.color: isDecline ? Util.alpha(root.themeDangerInk, 0.4) : Util.alpha(root.textPrimary, 0.18)
-
-            HoverHandler { id: actHover }
-
-            Text {
-              id: actText
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: actBtn.actLabel
-              color: actBtn.isPrimary
-                ? root.themeOnAccent
-                : (actBtn.isDecline ? root.themeDangerInk : root.textPrimary)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.weight: Font.DemiBold
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onPressed: { root.pressedEntryIdentity = root.entryIdentity }
-              onClicked: function(mouse) {
-                mouse.accepted = true
-                if (root.pressedEntryIdentity !== root.entryIdentity) return
-                root.actionTriggered(actBtn.actId)
-              }
-            }
+            label: actLabel
+            // V3 rule: Reject/Decline is ALWAYS neutral, NEVER error red!
+            variant: isPrimary ? "primary" : "neutral"
+            onHit: root.actionTriggered(actId)
           }
         }
 
-        // Toggle inline reply box when paired with Approve/Decline buttons
-        Rectangle {
+        V3Btn {
           visible: root.isLive && root.hasInlineReply && !root.replyOnly && !root.replyOpen
-          height: Style.space(26)
-          width: replyToggleTxt.implicitWidth + Style.space(20)
-          radius: height / 2
-          color: replyToggleHover.hovered ? Util.alpha(root.textPrimary, 0.14) : Util.alpha(root.textPrimary, 0.07)
-          border.width: 1
-          border.color: Util.alpha(root.textPrimary, 0.18)
-
-          HoverHandler { id: replyToggleHover }
-
-          Text {
-            id: replyToggleTxt
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.isCursorApproval ? root.t("action.rejectWithFeedback", "Reject with feedback")
-              : root.t("action.reply", "Reply")
-            color: root.textPrimary
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            font.weight: Font.Medium
-          }
-
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: function(mouse) {
-              mouse.accepted = true
-              root.replyOpen = true
-              Qt.callLater(function() { replyInput.forceActiveFocus() })
-            }
+          variant: "text"
+          label: root.isCursorApproval ? root.t("action.rejectWithFeedback", "Feedback…")
+            : root.t("action.reply", "Reply")
+          onHit: {
+            root.replyOpen = true
+            Qt.callLater(function() { replyInput.forceActiveFocus() })
           }
         }
-        Pill {
-          visible: root.isCursorApproval && !root.isLive && !!root.service
-          height: Style.space(26)
+
+        V3Btn {
+          visible: actionsFlow.showOpenCursor
+          variant: "neutral"
           label: root.t("action.openCursor", "Open Cursor")
           onHit: root.service.focusEntryApp(root.entry)
         }
 
-        // Send to AI sits with the other primary actions unless an approval is waiting.
-        Pill {
-          visible: !entry.isMedia && !root.awaitingDecision && !root.isCursorApproval
-          height: Style.space(26)
+        // Single neutral Diagnose action on critical alerts (no loud red/blue fill).
+        V3Btn {
+          visible: actionsFlow.showDiagnose
+          variant: "neutral"
           glyph: root.composing ? "\u{f0156}" : "\u{f0674}"
-          label: root.composing ? root.t("action.cancel", "Cancel")
-            : root.isCritical ? root.t("action.diagnose", "Diagnose with AI") : root.t("action.sendToAi", "Send to AI")
-          filled: root.isCritical && !root.composing
-          tinted: !root.isCritical || root.composing
+          label: root.composing ? root.t("action.cancel", "Cancel") : root.t("action.diagnose", "Diagnose")
           onHit: root.composing = !root.composing
         }
       }
 
-        Pill {
-          id: moreBtn
-          y: Style.space(5)
-          anchors.right: parent.right
-          height: Style.space(24)
-          iconOnly: true
-          active: root.overflowOpen
-          glyph: "\u{f01d8}" // md-dots-horizontal
-          label: root.t("action.more", "More actions")
-          opacity: root.overflowOpen || cardHover.hovered ? 1 : 0.7
-          onHit: root.overflowOpen = !root.overflowOpen
-        }
-      }
-
-
-      // Inline Text Push / Reply input (shown automatically for reply-only, or when Reply is clicked)
+      // Inline Reply / Reject-with-feedback input using wellSurface (fixes white-on-white bug!)
       Row {
         id: replyRow
         width: parent.width
@@ -1031,25 +1015,27 @@ Item {
 
         Rectangle {
           width: parent.width - sendBtn.width - Style.space(6)
-          height: Style.space(28)
-          radius: height / 2
-          color: Util.alpha(root.themeOnAccent, 0.72)
-          border.width: 1
-          border.color: replyInput.activeFocus ? root.themeAccentInk : Util.alpha(root.textPrimary, 0.22)
+          height: Style.space(30)
+          radius: Style.space(7)
+          color: root.wellBg
+          border.width: replyInput.activeFocus ? 2 : 1
+          border.color: replyInput.activeFocus ? root.themeAccentInk : root.borderLine
 
           TextInput {
             id: replyInput
             anchors.fill: parent
-            anchors.leftMargin: Style.space(12)
-            anchors.rightMargin: Style.space(12)
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
             verticalAlignment: TextInput.AlignVCenter
             color: root.textPrimary
             selectionColor: Util.alpha(root.themeAccentInk, 0.35)
             selectedTextColor: root.textPrimary
-            font.family: Style.font.family
+            font.family: root.uiFont
             font.pixelSize: Style.font.bodySmall
             clip: true
             maximumLength: 500
+            Accessible.role: Accessible.EditableText
+            Accessible.name: root.isCursorApproval ? "Feedback for rejection" : "Reply"
             onActiveFocusChanged: root.replyFocusChanged(activeFocus)
 
             Keys.onReturnPressed: {
@@ -1078,60 +1064,39 @@ Item {
               verticalAlignment: Text.AlignVCenter
               visible: replyInput.text.length === 0
               textFormat: Text.PlainText
-              text: String(entry.inlineReplyPlaceholder || root.t("reply.placeholder", "Write a reply..."))
+              text: String(entry.inlineReplyPlaceholder || root.t("reply.placeholder", "Write a reply…"))
               color: root.textMuted
-              font.family: Style.font.family
+              font.family: root.uiFont
               font.pixelSize: Style.font.bodySmall
               elide: Text.ElideRight
             }
           }
         }
 
-        Rectangle {
+        V3Btn {
           id: sendBtn
-          width: sendTxt.implicitWidth + Style.space(20)
-          height: Style.space(28)
-          radius: height / 2
           readonly property bool canSend: replyInput.text.trim().length > 0
-          color: canSend
-            ? (sendHover.hovered ? Qt.lighter(root.themeAccentInk, 1.08) : root.themeAccentInk)
-            : Util.alpha(root.textPrimary, 0.08)
-
-          HoverHandler { id: sendHover }
-
-          Text {
-            id: sendTxt
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.isCursorApproval ? root.t("action.rejectAndSend", "Reject and send") : root.t("action.send", "Send")
-            color: sendBtn.canSend ? root.themeOnAccent : root.textMuted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            font.weight: Font.DemiBold
-          }
-
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: sendBtn.canSend ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: function(mouse) {
-              mouse.accepted = true
-              var payload = replyInput.text.trim()
-              if (payload.length > 0) {
-                root.replySubmitted(payload)
-                replyInput.text = ""
-                root.replyOpen = false
-              }
+          height: Style.space(30)
+          variant: canSend ? "primary" : "neutral"
+          opacity: canSend ? 1 : 0.55
+          label: root.isCursorApproval ? root.t("action.rejectAndSend", "Reject and send") : root.t("action.send", "Send")
+          onHit: {
+            var payload = replyInput.text.trim()
+            if (payload.length > 0) {
+              root.replySubmitted(payload)
+              replyInput.text = ""
+              root.replyOpen = false
             }
           }
         }
       }
 
-      // Inline snooze row: default, quick presets, or custom minutes
+      // Inline snooze row (opened from ··· overflow)
       Row {
         id: snoozeRow
         visible: root.snoozing
         width: parent.width
-        spacing: Style.space(5)
+        spacing: Style.space(6)
         readonly property var presets: {
           var out = [root.defaultSnoozeMin]
           if (out.indexOf(30) < 0) out.push(30)
@@ -1140,145 +1105,136 @@ Item {
         }
         Repeater {
           model: snoozeRow.presets
-          Rectangle {
-            id: presetChip
+          delegate: V3Btn {
             required property int modelData
             required property int index
-            width: presetText.implicitWidth + Style.space(16)
-            height: Style.space(24)
-            radius: height / 2
-            color: presetHover.hovered ? Util.alpha(root.themeAccentInk, 0.22) : Util.alpha(root.themeAccentInk, index === 0 ? 0.16 : 0.08)
-            border.width: 1
-            border.color: Util.alpha(root.themeAccentInk, index === 0 ? 0.55 : 0.3)
-            Accessible.role: Accessible.Button
-            Accessible.name: "Snooze " + presetText.text
-            Text {
-              id: presetText
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: Policy.formatSnoozeLabel(presetChip.modelData, true)
-              color: root.themeAccentInk
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.weight: presetChip.index === 0 ? Font.DemiBold : Font.Normal
-            }
-            HoverHandler { id: presetHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: root.requestSnooze(presetChip.modelData) }
+            height: Style.space(26)
+            variant: "neutral"
+            label: Policy.formatSnoozeLabel(modelData, true)
+            onHit: root.requestSnooze(modelData)
           }
         }
         TextField {
           id: snoozeMinutes
           width: Style.space(52)
-          height: Style.space(24)
+          height: Style.space(26)
           padding: 0
-          leftPadding: Style.space(6)
-          rightPadding: Style.space(6)
+          leftPadding: Style.space(7)
+          rightPadding: Style.space(7)
           placeholderText: "min"
-          placeholderTextColor: Util.alpha(root.textMuted, 0.7)
+          placeholderTextColor: root.textMuted
           color: root.textPrimary
-          font.family: Style.font.family
+          font.family: root.monoFont
           font.pixelSize: Style.font.bodySmall
           verticalAlignment: TextInput.AlignVCenter
           inputMethodHints: Qt.ImhDigitsOnly
           validator: IntValidator { bottom: 1; top: 1440 }
           Accessible.name: "Custom snooze minutes"
           background: Rectangle {
-            radius: height / 2
-            color: Util.alpha(root.textPrimary, 0.05)
+            radius: Style.space(6)
+            color: root.wellBg
             border.width: snoozeMinutes.activeFocus ? 2 : 1
-            border.color: snoozeMinutes.activeFocus ? root.themeAccentInk : Util.alpha(root.textPrimary, 0.16)
+            border.color: snoozeMinutes.activeFocus ? root.themeAccentInk : root.borderLine
           }
           onActiveFocusChanged: if (root.isBanner) root.replyFocusChanged(activeFocus)
-          // Enter / Return snoozes for the typed minutes straight away.
           Keys.onReturnPressed: function(event) { event.accepted = true; if (acceptableInput) root.requestSnooze(Number(text)) }
           Keys.onEnterPressed: function(event) { event.accepted = true; if (acceptableInput) root.requestSnooze(Number(text)) }
         }
-        Rectangle {
-          id: snoozeConfirm
+        V3Btn {
+          height: Style.space(26)
           readonly property bool ready: snoozeMinutes.acceptableInput && snoozeMinutes.text.length > 0
-          width: snoozeConfirmText.implicitWidth + Style.space(16)
-          height: Style.space(24)
-          radius: height / 2
+          variant: ready ? "primary" : "neutral"
           opacity: ready ? 1 : 0.45
-          color: root.themeAccentInk
-          Accessible.role: Accessible.Button
-          Accessible.name: "Snooze"
-          Text {
-            id: snoozeConfirmText
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: "Snooze"
-            color: root.themeOnAccent
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            font.weight: Font.DemiBold
-          }
-          MouseArea {
-            anchors.fill: parent
-            enabled: snoozeConfirm.ready
-            cursorShape: Qt.PointingHandCursor
-            onClicked: function(mouse) { mouse.accepted = true; root.requestSnooze(Number(snoozeMinutes.text)) }
-          }
+          label: "Snooze"
+          onHit: if (ready) root.requestSnooze(Number(snoozeMinutes.text))
         }
       }
 
-      // Overflow, opened from "…": labelled so every action says what it does.
+      // Overflow actions (opened from hover/focus ···)
       Flow {
         id: overflowRow
         visible: root.overflowOpen
         width: parent.width
         spacing: Style.space(6)
-        // Rules that match this card, run on demand (history cards included).
         Repeater {
           model: root.matchingRules
-          delegate: Pill {
+          delegate: V3Btn {
             required property var modelData
-            glyph: "\u{f140c}" // md-lightning-bolt-outline
+            height: Style.space(26)
+            glyph: "\u{f140c}"
             label: String(modelData.name || "")
-            tinted: true
-            Accessible.name: root.t("action.runRule", "Run %1").arg(String(modelData.name || ""))
+            variant: "neutral"
             onHit: root.runRule(modelData)
           }
         }
-        Pill {
-          visible: root.awaitingDecision
+        V3Btn {
+          height: Style.space(26)
           glyph: root.composing ? "\u{f0156}" : "\u{f0674}"
           label: root.composing ? root.t("action.cancel", "Cancel") : root.t("action.sendToAi", "Send to AI")
           active: root.composing
           onHit: root.composing = !root.composing
         }
-        Pill {
-          glyph: root.copiedAll ? "\u{f012c}" : "\u{f018f}" // md-check / md-content-copy
+        V3Btn {
+          height: Style.space(26)
+          glyph: root.copiedAll ? "\u{f012c}" : "\u{f018f}"
           label: root.copiedAll ? root.t("action.copied", "Copied") : root.t("action.copy", "Copy")
-          tinted: root.copiedAll
+          active: root.copiedAll
           onHit: root.copyNotificationText()
         }
-        Pill {
+        V3Btn {
           visible: root.allowSnooze
-          glyph: "\u{f068e}" // md-alarm-snooze
+          height: Style.space(26)
+          glyph: "\u{f068e}"
           label: root.t("action.snooze", "Snooze")
           active: root.snoozing
           onHit: root.snoozing = !root.snoozing
         }
-        Pill {
-          glyph: "\u{f009b}" // md-bell-off-outline
+        V3Btn {
+          height: Style.space(26)
+          glyph: "\u{f009b}"
           label: root.t("action.mute", "Mute")
           onHit: root.muteAppRequested()
         }
-        Pill {
+        V3Btn {
           visible: root.isBanner
-          glyph: "\u{f06d1}" // md-eye-off-outline
+          height: Style.space(26)
+          glyph: "\u{f06d1}"
           label: root.t("action.hide", "Hide")
           onHit: root.hidePopupRequested()
         }
-        Pill {
-          glyph: "\u{f0156}" // md-close
+        V3Btn {
+          height: Style.space(26)
+          glyph: "\u{f0156}"
           label: root.t("action.close", "Close")
-          danger: true
+          variant: "dangerSoft"
           onHit: root.clearRequested()
         }
       }
     }
+
+    // Subtle 2px bottom progress hairline for auto-dismissing live toast banners.
+    Rectangle {
+      id: toastProgressBar
+      visible: root.isBanner && !root.isInteractive && !(root.service && root.service.keepBannersUntilActed)
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      height: 2
+      color: root.hairline
+      Rectangle {
+        id: toastFill
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: parent.width
+        color: root.themeAccentInk
+        NumberAnimation on width {
+          running: toastProgressBar.visible && !root.hot
+          from: toastProgressBar.width
+          to: 0
+          duration: root.service ? Math.max(2000, root.service.bannerDurationMs) : 7000
+        }
+      }
     }
   }
 }

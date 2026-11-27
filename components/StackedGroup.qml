@@ -18,6 +18,10 @@ Item {
   readonly property color themeDangerInk: service ? service.dangerInk : Commons.Color.urgent
   readonly property color themeAccentInk: service ? service.accentInk : Commons.Color.accent
   readonly property color cardSurface: service ? service.cardSurface : themeSurface
+  readonly property color peekSurface1: service ? service.peekSurface1 : Qt.darker(cardSurface, 1.10)
+  readonly property color peekSurface2: service ? service.peekSurface2 : Qt.darker(cardSurface, 1.20)
+  readonly property bool lightSurface: service ? service.lightSurface : false
+  readonly property color hairline: service ? service.hairline : Util.alpha(themeInk, 0.06)
 
   property var group: ({ items: [] })
   property var service: null
@@ -39,10 +43,10 @@ Item {
   readonly property int count: items.length
   readonly property bool isStack: count > 1
   readonly property var topItem: count > 0 ? items[0] : ({})
-  readonly property real cardRadius: Style.space(service ? service.design.radius : 10)
+  readonly property real cardRadius: Style.space(service && service.densityMetrics ? service.densityMetrics.radius : 12)
   readonly property int peekLayers: Math.min(2, Math.max(0, count - 1))
-  readonly property real peekStep: Style.space(8)
-  readonly property real peekInset: Style.space(8)
+  readonly property real peekStep: Style.space(6)
+  readonly property real peekInset: Style.space(10)
   readonly property bool floating: !!service && service.showDrawerBackground === false
 
   // ---- distinct card entrance matching Open animation setting (Fan | Slide | Scale | None)
@@ -81,10 +85,10 @@ Item {
   function play(index, step) {
     cardIndex = index
     revealAnim.stop()
+    if (root.animMode === "None") { reveal = 1; return }
     revealPause.duration = root.motion(Policy.fanDelay(index, step))
-    revealNumAnim.duration = root.motion(root.animMode === "Fan" ? 320 : 250)
-    revealNumAnim.easing.type = root.animMode === "Slide" ? Easing.OutQuart : Easing.OutBack
-    revealNumAnim.easing.overshoot = root.animMode === "Scale" ? 0.8 : (root.animMode === "Fan" ? 0.45 : 0)
+    revealNumAnim.duration = root.motion(root.animMode === "Fan" ? 260 : 210)
+    revealNumAnim.easing.type = Easing.OutQuart
     reveal = 0
     revealAnim.start()
   }
@@ -115,7 +119,7 @@ Item {
     visible: root.isStack
     implicitHeight: frontCard.implicitHeight + root.peekLayers * root.peekStep
 
-    // Peeking layers, back to front: distinct stepped tones and crisp 1px edges.
+    // Recessed unstroked peeking layers (back to front): darken behind front card for depth without triple outlines.
     Repeater {
       model: root.peekLayers
       Rectangle {
@@ -127,11 +131,9 @@ Item {
         width: Math.max(Style.space(60), collapsedWrap.width - 2 * root.peekInset * depth)
         height: frontCard.implicitHeight
         radius: root.cardRadius
-        color: Qt.tint(root.cardSurface, depth === 1
-          ? Util.alpha(root.themeInk, 0.10)
-          : Util.alpha(root.themeInk, 0.055))
-        border.width: 1
-        border.color: Util.alpha(root.themeInk, depth === 1 ? 0.28 : 0.18)
+        color: depth === 1 ? root.peekSurface1 : root.peekSurface2
+        border.width: root.lightSurface ? 1 : 0
+        border.color: root.hairline
       }
     }
 
