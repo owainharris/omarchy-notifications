@@ -2,9 +2,9 @@
 """Render notification cards in an isolated Quickshell and check their action row.
 
 The quick actions (Send to AI, Copy, Snooze, Mute, Hide on banners, Close)
-show on every card without hovering, on one row. At each width the row keeps
-as many labels as fit: every button sits on the same line inside the card,
-and showing one more label would overflow it.
+stay folded away at rest and show on one row when the card is hovered or
+focused. At each width the row keeps as many labels as fit: every button sits
+on the same line inside the card, and showing one more label would overflow it.
 
 Run with: python3 tests/card-actions.py [--out DIR]
 Needs a Wayland session (the window opens briefly on screen).
@@ -70,14 +70,30 @@ ShellRoot {
     for (var i = 0; i < k.length; i++) find(k[i], pred, out)
     return out
   }
+  property var rest: []
+  // At rest the row is folded away; then make every card hot (the same state a
+  // hover or keyboard focus gives) and let the row unfold.
   Timer {
     interval: 1500
     running: true
     onTriggered: {
       var cards = root.find(col, function(i) { return i.probe === true }, [])
+      root.rest = cards.map(function(c) {
+        var q = root.find(c, function(i) { return i.collapseOrder !== undefined }, [])[0]
+        return { hot: c.hot, height: q.height, visible: q.visible }
+      })
+      cards.forEach(function(c) { c.overflowOpen = true })
+      measure.start()
+    }
+  }
+  Timer {
+    id: measure
+    interval: 500
+    onTriggered: {
+      var cards = root.find(col, function(i) { return i.probe === true }, [])
       var rows = cards.map(function(c) { return root.find(c, function(i) { return i.collapseOrder !== undefined }, [])[0] })
       var more = root.find(stacked, function(i) { return i.label === "More actions" && i.glyph !== undefined }, [])
-      var report = { stackedMore: more.some(function(m) { return m.parent.visible }), cards: [] }
+      var report = { stackedMore: more.some(function(m) { return m.parent.visible }), rest: root.rest, cards: [] }
       report.cards = rows.map(function(q, n) {
         var btns = q.collapseOrder
         var tops = btns.map(function(b) { return Math.round(b.mapToItem(q, 0, 0).y) })
@@ -138,6 +154,10 @@ def main():
             raise SystemExit(f"quickshell exited {proc.returncode}")
         report = json.loads(result.read_text())
         rows = report["cards"]
+        # The real pointer may rest on one card, so check the row follows each card's hot state.
+        for r in report["rest"]:
+            assert (r["height"] > 0) == r["hot"] and r["visible"] == r["hot"], f"actions don't follow hover: {r}"
+        assert sum(not r["hot"] for r in report["rest"]) >= len(report["rest"]) - 1, report["rest"]
         assert report["stackedMore"], "a card inside an expanded stack has no ··· for its Actions rules"
 
         assert len(rows) == 8, f"expected 8 cards with an action row, got {len(rows)}"
