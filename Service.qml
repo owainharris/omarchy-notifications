@@ -775,11 +775,14 @@ Item {
     directory: Qt.resolvedUrl("i18n")
   }
 
-  // Active monitor resolution for live toast banners
-  readonly property var displayNames: Quickshell.screens.map(function(s) { return s.name })
-  readonly property string focusedDisplayName: {
-    var name = Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""
-    return displayNames.indexOf(name) >= 0 ? name : (displayNames[0] || "")
+  // Live toast banners stay on the primary display instead of following the
+  // pointer onto other monitors.
+  readonly property string bannerDisplayName: {
+    var mons = Hyprland.monitors ? Hyprland.monitors.values : []
+    return Policy.primaryDisplayName(Quickshell.screens.map(function(s) {
+      for (var i = 0; i < mons.length; i++) if (mons[i].name === s.name) return { name: s.name, id: mons[i].id }
+      return { name: s.name }
+    }))
   }
 
   // Only tick when banners are visible OR a timed mute/schedule is active!
@@ -1826,7 +1829,7 @@ Item {
       required property var modelData
       screen: modelData
 
-      readonly property bool isTargetScreen: String(modelData.name) === service.focusedDisplayName
+      readonly property bool isTargetScreen: String(modelData.name) === service.bannerDisplayName
       readonly property bool hasBanners: isTargetScreen && service.banners.length > 0 && !service.centerOpen
 
       visible: hasBanners

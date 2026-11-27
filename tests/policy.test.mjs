@@ -747,3 +747,12 @@ test("Service.qml streams history and policy persistence via stdin rather than a
   assert.match(writer, /os\.replace\(tmp,\s*p\)/)
   assert.match(svc, /Policy\.createPolicyPersistQueue\(/)
 })
+
+test("primaryDisplayName keeps banners on the built-in panel, not the focused monitor", () => {
+  // The laptop sits between two external displays; Hyprland focus moves with the pointer.
+  const screens = [{ name: "DP-1", id: 1 }, { name: "eDP-1", id: 0 }, { name: "DP-3", id: 2 }]
+  assert.equal(Policy.primaryDisplayName(screens), "eDP-1")
+  assert.equal(Policy.primaryDisplayName([{ name: "DP-3", id: 2 }, { name: "DP-1", id: 1 }]), "DP-1")
+  assert.equal(Policy.primaryDisplayName([{ name: "HDMI-A-1" }, { name: "DP-2" }]), "HDMI-A-1")
+  assert.equal(Policy.primaryDisplayName([]), "")
+})
