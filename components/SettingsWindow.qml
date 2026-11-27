@@ -19,7 +19,7 @@ FloatingWindow {
 
   title: Brand.NAME + " — Settings"
   visible: true
-  color: win.surface
+  color: win.sidebarBg
   implicitWidth: 960
   implicitHeight: 740
   minimumSize: Qt.size(820, 600)
@@ -53,7 +53,7 @@ FloatingWindow {
     : (funnelOn && !webhookStatus.socketActive ? "Funnel is on, but the listener is off, so requests from the internet get no answer." : "")
   readonly property string appVersion: service && service.manifest && service.manifest.version ? String(service.manifest.version) : "1.4"
 
-  readonly property var paneGroupLabels: ["NOTIFICATIONS", "AUTOMATION", "LOOK"]
+  readonly property var paneGroupLabels: ["Notifications", "Automation", "Look"]
   readonly property var paneList: [
     { id: "general",    group: 0, glyph: "\u{f0493}", title: "General",            subtitle: "Notification types, banners, display, and history retention", keywords: "popups sound workspace badges style banner duration keep click copy body media thumbnails bar badge history days max items snooze" },
     { id: "focus",      group: 0, glyph: "\u{f0594}", title: "Focus & Workspaces", subtitle: "Automated quiet schedules, 6-page workspace muting, and profile hotkeys", keywords: "focus schedules timeline profiles night deep work workspace scope mute p1 p2 p3 p4 p5 p6 priority days" },
@@ -217,7 +217,10 @@ FloatingWindow {
     return String(hookDraft.token || "")
   }
 
-  Component.onCompleted: paneEntered(activePane)
+  Component.onCompleted: {
+    setGroupCollapsed(paneGroup(activePane), false)
+    paneEntered(activePane)
+  }
 
   // Refresh what a pane shows from outside the policy when it opens.
   function paneEntered(id) {
@@ -413,6 +416,7 @@ FloatingWindow {
 
   function navigateTo(paneId) {
     var id = String(paneId || "general")
+    setGroupCollapsed(paneGroup(id), false)
     if (id === activePane) return
     activePane = id
     if (service && service.settingsPane !== id) service.settingsPane = id
@@ -428,6 +432,7 @@ FloatingWindow {
     if (historyIdx <= 0) return
     historyIdx = historyIdx - 1
     activePane = paneHistory[historyIdx]
+    setGroupCollapsed(paneGroup(activePane), false)
     if (service && service.settingsPane !== activePane) service.settingsPane = activePane
     paneEntered(activePane)
     contentFlick.contentY = 0
@@ -437,6 +442,7 @@ FloatingWindow {
     if (historyIdx >= paneHistory.length - 1) return
     historyIdx = historyIdx + 1
     activePane = paneHistory[historyIdx]
+    setGroupCollapsed(paneGroup(activePane), false)
     if (service && service.settingsPane !== activePane) service.settingsPane = activePane
     paneEntered(activePane)
     contentFlick.contentY = 0
@@ -459,6 +465,158 @@ FloatingWindow {
     var q = String(searchQuery || "").trim().toLowerCase()
     if (!q) return false
     return (meta.title + " " + meta.subtitle + " " + meta.keywords).toLowerCase().indexOf(q) >= 0
+  }
+
+  // ------------------------------------------------------------------ sidebar groups
+  // Collapsed groups live on the service so they survive closing the window.
+  property var localCollapsedGroups: []
+  readonly property bool serviceKeepsGroups: !!service && service.settingsCollapsedGroups !== undefined
+  readonly property var collapsedGroups: serviceKeepsGroups ? service.settingsCollapsedGroups : localCollapsedGroups
+
+  function isGroupCollapsed(group) { return collapsedGroups.indexOf(group) >= 0 }
+
+  function setGroupCollapsed(group, collapsed) {
+    if (isGroupCollapsed(group) === !!collapsed) return
+    var next = collapsedGroups.filter(function(g) { return g !== group })
+    if (collapsed) next.push(group)
+    if (serviceKeepsGroups) service.settingsCollapsedGroups = next
+    else localCollapsedGroups = next
+  }
+
+  function paneGroup(paneId) {
+    for (var i = 0; i < paneList.length; i++) if (paneList[i].id === paneId) return paneList[i].group
+    return -1
+  }
+
+  // ------------------------------------------------------------------ setting-level search
+  // While searching, the sidebar lists each pane that matches with the
+  // settings inside it that match, read from the rows the panes render.
+  property var searchResults: []
+  property int searchCount: 0
+  property int searchCursor: 0
+  // The query the results were built for; the empty note waits for it.
+  property string searchResultsFor: ""
+
+  onSearchQueryChanged: Qt.callLater(rebuildSearchResults)
+  // Rows come and go with the policy and the apps seen; keep results current.
+  Connections {
+    target: win.service
+    function onPolicyChanged() { if (win.searching) Qt.callLater(win.rebuildSearchResults) }
+    function onKnownAppsChanged() { if (win.searching) Qt.callLater(win.rebuildSearchResults) }
+  }
+
+  function paneItem(paneId) {
+    var kids = mainCol.children
+    for (var i = 0; i < kids.length; i++) if (kids[i].paneId === paneId) return kids[i]
+    return null
+  }
+
+  // Rows are anything with a title and searchText. Inline editor Cards are
+  // skipped; a Section without rows stands for itself.
+  function collectSearchRows(node, out) {
+    var kids = node && node.children ? node.children : []
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i]
+      if (k.emphasized !== undefined && k.vpad !== undefined) continue
+      if (k.searchText !== undefined && typeof k.title === "string") {
+        if (k.title.length > 0) out.push({ title: k.title, searchText: String(k.searchText), item: k })
+        continue
+      }
+      if (k.cardVisible !== undefined && k.keywords !== undefined) {
+        var before = out.length
+        collectSearchRows(k, out)
+        if (out.length === before && String(k.title || "").length > 0)
+          out.push({ title: String(k.title), searchText: k.title + " " + k.keywords, item: k })
+        continue
+      }
+      collectSearchRows(k, out)
+    }
+  }
+
+  function rebuildSearchResults() {
+    var sameQuery = searchResultsFor === searchQuery
+    searchResultsFor = searchQuery
+    if (!searching) {
+      searchResults = []
+      searchCount = 0
+      searchCursor = 0
+      return
+    }
+    var groups = []
+    var idx = 0
+    for (var i = 0; i < paneList.length; i++) {
+      var meta = paneList[i]
+      var all = []
+      collectSearchRows(paneItem(meta.id), all)
+      var rows = all.filter(function(r) { return matchesSearch(r.searchText) })
+      if (rows.length === 0 && !paneHasMatch(meta)) continue
+      var g = { pane: meta.id, title: meta.title, glyph: meta.glyph, headIndex: idx++, rows: [] }
+      for (var r = 0; r < rows.length; r++) g.rows.push({ title: rows[r].title, item: rows[r].item, index: idx++ })
+      groups.push(g)
+    }
+    searchResults = groups
+    searchCount = idx
+    searchCursor = sameQuery ? Math.min(searchCursor, Math.max(0, idx - 1)) : 0
+  }
+
+  function moveSearchCursor(step) {
+    if (searchCount === 0) return
+    searchCursor = Math.max(0, Math.min(searchCount - 1, searchCursor + step))
+  }
+
+  // Scroll the sidebar just enough to show a search result.
+  function revealInNav(item) {
+    var y = item.mapToItem(resultsCol, 0, 0).y
+    if (y < navFlick.contentY) navFlick.contentY = y
+    else if (y + item.height > navFlick.contentY + navFlick.height)
+      navFlick.contentY = Math.min(y + item.height - navFlick.height, Math.max(0, navFlick.contentHeight - navFlick.height))
+  }
+
+  function activateSearchCursor() {
+    for (var i = 0; i < searchResults.length; i++) {
+      var g = searchResults[i]
+      if (g.headIndex === searchCursor) { openSearchResult(g.pane, null); return }
+      for (var j = 0; j < g.rows.length; j++)
+        if (g.rows[j].index === searchCursor) { openSearchResult(g.pane, g.rows[j].item); return }
+    }
+  }
+
+  // Open a result's pane, keep the search so the pane stays filtered, and
+  // bring the matching row into view.
+  function openSearchResult(paneId, item) {
+    navigateTo(paneId)
+    if (item) scrollToItem(item)
+  }
+
+  // ------------------------------------------------------------------ tooltips
+  property bool tipShown: false
+  property double tipHiddenAt: 0
+  Timer {
+    id: tipTimer
+    interval: 500
+    onTriggered: win.tipShown = true
+  }
+
+  // A tooltip opens after a 500ms hover; moving straight to another one
+  // opens it at once.
+  function tipEnter(item, label, keyHint, side) {
+    tip.anchorItem = item
+    tip.label = label
+    tip.keyHint = keyHint || ""
+    tip.side = side || "below"
+    if (tipShown || Date.now() - tipHiddenAt < 300) {
+      tipTimer.stop()
+      tipShown = true
+    } else {
+      tipTimer.restart()
+    }
+  }
+
+  function tipExit(item) {
+    if (item && tip.anchorItem !== item) return
+    tipTimer.stop()
+    if (tipShown) tipHiddenAt = Date.now()
+    tipShown = false
   }
 
   // ------------------------------------------------------------------ actions
@@ -797,6 +955,10 @@ FloatingWindow {
   readonly property color edge: service ? service.borderLine : Util.alpha(ink, lightSurface ? 0.12 : 0.10)
   readonly property color strongLine: service ? service.strongLine : Util.alpha(ink, lightSurface ? 0.20 : 0.16)
   readonly property color knobColor: ink
+  // Sidebar rows: a faint wash on hover and a stronger neutral one when selected.
+  readonly property color navHoverBg: Qt.tint(sidebarBg, Util.alpha(ink, lightSurface ? 0.05 : 0.045))
+  readonly property color navSelectedBg: Qt.tint(sidebarBg, Util.alpha(ink, lightSurface ? 0.09 : 0.085))
+  readonly property color tooltipBg: Qt.tint(surface, Util.alpha(ink, lightSurface ? 0.03 : 0.08))
   // Card system shared by every pane.
   readonly property int cardRadius: Style.space(10)
   readonly property int cardPad: Style.space(16)
@@ -1069,6 +1231,9 @@ FloatingWindow {
     property bool ghost: false
     property bool dangerTone: false
     property bool interactive: true
+    property string tip: ""
+    property string tipKey: ""
+    readonly property bool hot: interactive && abArea.containsMouse
     signal clicked()
     activeFocusOnTab: interactive
     height: Style.space(28)
@@ -1076,12 +1241,12 @@ FloatingWindow {
     radius: Style.space(7)
     opacity: interactive ? 1 : 0.42
     color: {
-      if (primary) return abArea.containsMouse ? (win.service ? win.service.accentHover : Qt.lighter(win.accent, 1.08)) : win.accent
-      if (textAccent) return abArea.containsMouse ? Util.alpha(win.accent, 0.10) : "transparent"
-      if (ghost) return abArea.containsMouse ? Util.alpha(win.ink, 0.06) : "transparent"
-      if (accentTone) return abArea.containsMouse ? Qt.tint(win.activeNavBg, Util.alpha(win.accent, 0.08)) : win.activeNavBg
-      if (dangerTone) return abArea.containsMouse ? Qt.tint(win.service ? win.service.dangerSoft : Util.alpha(win.danger, 0.14), Util.alpha(win.danger, 0.08)) : (win.service ? win.service.dangerSoft : Util.alpha(win.danger, 0.14))
-      return abArea.containsMouse ? Qt.tint(win.ctrlBg, Util.alpha(win.ink, 0.06)) : win.ctrlBg
+      if (primary) return ab.hot ? (win.service ? win.service.accentHover : Qt.lighter(win.accent, 1.08)) : win.accent
+      if (textAccent) return ab.hot ? Util.alpha(win.accent, 0.10) : "transparent"
+      if (ghost) return ab.hot ? Util.alpha(win.ink, 0.06) : "transparent"
+      if (accentTone) return ab.hot ? Qt.tint(win.activeNavBg, Util.alpha(win.accent, 0.08)) : win.activeNavBg
+      if (dangerTone) return ab.hot ? Qt.tint(win.service ? win.service.dangerSoft : Util.alpha(win.danger, 0.14), Util.alpha(win.danger, 0.08)) : (win.service ? win.service.dangerSoft : Util.alpha(win.danger, 0.14))
+      return ab.hot ? Qt.tint(win.ctrlBg, Util.alpha(win.ink, 0.06)) : win.ctrlBg
     }
     border.width: ab.activeFocus ? 2 : (ghost ? 1 : 0)
     border.color: ab.activeFocus ? Util.alpha(win.accent, 0.65) : win.edge
@@ -1116,10 +1281,16 @@ FloatingWindow {
     MouseArea {
       id: abArea
       anchors.fill: parent
-      enabled: ab.interactive
+      // Stays enabled when the button is off so its tooltip still explains it.
+      enabled: ab.interactive || ab.tip.length > 0
       hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: ab.clicked()
+      cursorShape: ab.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: if (ab.interactive) ab.clicked()
+      onContainsMouseChanged: {
+        if (ab.tip.length === 0) return
+        if (containsMouse) win.tipEnter(ab, ab.tip, ab.tipKey, "below")
+        else win.tipExit(ab)
+      }
     }
   }
 
@@ -1470,7 +1641,7 @@ FloatingWindow {
     width: parent ? parent.width : 0
     height: stacked
       ? textCol.implicitHeight + Style.space(10) + ctrlSlot.implicitHeight + Style.space(26)
-      : Math.max(Style.space(58), Math.max(textCol.implicitHeight, ctrlSlot.implicitHeight) + Style.space(24))
+      : Math.max(Style.space(60), Math.max(textCol.implicitHeight, ctrlSlot.implicitHeight) + Style.space(26))
     visible: win.matchesSearch(searchText)
     Rectangle {
       visible: fr.topRule && fr.y > 0
@@ -1490,7 +1661,7 @@ FloatingWindow {
         text: fr.title
         color: fr.dimmed ? win.ink3 : win.ink
         font.family: win.uiFont
-        font.pixelSize: Style.font.body
+        font.pixelSize: Style.font.subtitle
         font.weight: Font.Medium
         elide: Text.ElideRight
       }
@@ -1501,7 +1672,7 @@ FloatingWindow {
         text: fr.subtitle
         color: fr.dimmed ? win.disabledInk : win.muted
         font.family: win.uiFont
-        font.pixelSize: Style.font.caption
+        font.pixelSize: Style.font.body
         wrapMode: Text.WordWrap
         maximumLineCount: 2
         elide: Text.ElideRight
@@ -1550,7 +1721,7 @@ FloatingWindow {
         text: sr.title
         color: win.ink
         font.family: win.uiFont
-        font.pixelSize: Style.font.body
+        font.pixelSize: Style.font.subtitle
         font.weight: Font.Medium
         elide: Text.ElideRight
       }
@@ -1562,7 +1733,7 @@ FloatingWindow {
         wrapMode: Text.WordWrap
         color: win.muted
         font.family: win.uiFont
-        font.pixelSize: Style.font.caption
+        font.pixelSize: Style.font.body
       }
       Text {
         visible: sr.detail.length > 0
@@ -1596,7 +1767,8 @@ FloatingWindow {
     property bool open: false
     property bool topRule: true
     property bool framed: false
-    readonly property string searchText: title + " " + subtitle
+    property string searchExtra: ""
+    readonly property string searchText: title + " " + subtitle + " " + searchExtra
     signal toggled()
     width: parent ? parent.width : 0
     height: Math.max(Style.space(framed ? 44 : 52), drCol.implicitHeight + Style.space(framed ? 16 : 22))
@@ -1625,7 +1797,7 @@ FloatingWindow {
         text: dr.title
         color: win.ink
         font.family: win.uiFont
-        font.pixelSize: Style.font.bodySmall
+        font.pixelSize: Style.font.subtitle
         font.weight: Font.Medium
         elide: Text.ElideRight
       }
@@ -1636,7 +1808,7 @@ FloatingWindow {
         text: dr.subtitle
         color: win.muted
         font.family: win.uiFont
-        font.pixelSize: Style.font.caption
+        font.pixelSize: Style.font.body
         elide: Text.ElideMiddle
       }
     }
@@ -1749,8 +1921,8 @@ FloatingWindow {
         text: lr.title
         color: lr.dimmed ? win.muted : win.ink
         font.family: win.uiFont
-        font.pixelSize: Style.font.body
-        font.weight: Font.DemiBold
+        font.pixelSize: Style.font.subtitle
+        font.weight: Font.Medium
         elide: Text.ElideRight
       }
       Text {
@@ -1760,7 +1932,7 @@ FloatingWindow {
         text: lr.subtitle
         color: win.muted
         font.family: win.uiFont
-        font.pixelSize: Style.font.caption
+        font.pixelSize: Style.font.body
         font.features: ({ "tnum": 1 })
         wrapMode: Text.WordWrap
         maximumLineCount: 2
@@ -1838,11 +2010,11 @@ FloatingWindow {
 
     Item {
       width: parent.width
-      height: (sec.first ? Style.space(10) : Style.space(28)) + secBar.height + Style.space(10)
+      height: (sec.first ? Style.space(14) : Style.space(36)) + secBar.height + Style.space(12)
       Item {
         id: secBar
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: Style.space(10)
+        anchors.bottomMargin: Style.space(12)
         width: parent.width
         height: Math.max(secHead.implicitHeight, secSlot.implicitHeight)
         Column {
@@ -1859,8 +2031,8 @@ FloatingWindow {
               text: sec.title
               color: win.ink
               font.family: win.uiFont
-              font.pixelSize: Style.font.bodySmall
-              font.weight: Font.DemiBold
+              font.pixelSize: Style.fontPx(1.25)
+              font.weight: Font.Medium
             }
             Text {
               visible: sec.count.length > 0
@@ -1878,9 +2050,9 @@ FloatingWindow {
             textFormat: Text.PlainText
             text: sec.hint
             wrapMode: Text.WordWrap
-            color: win.muted
+            color: win.ink3
             font.family: win.uiFont
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Style.font.body
           }
         }
         Item {
@@ -1979,6 +2151,7 @@ FloatingWindow {
   // ------------------------------------------------------------------ window body
   FocusScope {
     id: focusScope
+    objectName: "settingsRoot"
     anchors.fill: parent
     focus: true
 
@@ -1999,6 +2172,11 @@ FloatingWindow {
           win.service.undoPolicy()
           event.accepted = true
         }
+        return
+      }
+      if (event.text === "?" && !focusScope.typingInInput) {
+        win.helpOpen = !win.helpOpen
+        event.accepted = true
         return
       }
       if (event.text === "/" && !focusScope.typingInInput) {
@@ -2026,34 +2204,80 @@ FloatingWindow {
       }
     }
 
-    // Outer frame border
+    // Window canvas. The sidebar sits on it directly and the panes scroll in
+    // an inset sheet beside it.
     Rectangle {
+      id: frameRect
       anchors.fill: parent
-      color: win.surface
+      color: win.sidebarBg
       border.width: 1
       border.color: win.edge
 
       // ============================================================== LEFT SIDEBAR
-      Rectangle {
+      Item {
         id: sidebar
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: Style.space(216)
-        color: win.sidebarBg
+        width: Style.space(232)
+
+        // App row: mark, name, version.
+        Row {
+          id: brandRow
+          x: Style.space(14)
+          y: Style.space(14)
+          height: Style.space(20)
+          spacing: Style.space(8)
+          Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(20)
+            height: width
+            radius: Style.space(6)
+            color: win.accent
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "\u{f009a}"
+              color: win.onAccent
+              font.family: win.iconFont
+              font.pixelSize: Style.font.bodySmall
+            }
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: Brand.NAME
+            color: win.ink
+            font.family: win.uiFont
+            font.pixelSize: Style.font.subtitle
+            font.weight: Font.Medium
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: win.appVersion
+            color: win.ink3
+            font.family: win.monoFont
+            font.pixelSize: Style.font.caption
+          }
+        }
 
         // Search input
         Rectangle {
           id: searchBox
+          objectName: "searchBox"
           anchors.left: parent.left
           anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.margins: Style.space(12)
-          height: Style.space(32)
-          radius: Style.space(5)
+          anchors.top: brandRow.bottom
+          anchors.leftMargin: Style.space(12)
+          anchors.rightMargin: Style.space(12)
+          anchors.topMargin: Style.space(12)
+          height: Style.space(28)
+          radius: Style.space(8)
           color: win.stageBg
           border.width: 1
-          border.color: searchField.activeFocus ? win.activeNavBorder : win.edge
+          border.color: searchField.activeFocus ? Util.alpha(win.accent, 0.65) : win.edge
+          Behavior on border.color { ColorAnimation { duration: win.motion(150) } }
 
           Text {
             anchors.left: parent.left
@@ -2061,12 +2285,13 @@ FloatingWindow {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: "\u{f0349}"
-            color: win.muted
+            color: win.ink3
             font.family: win.iconFont
             font.pixelSize: Style.font.bodySmall
           }
           TextInput {
             id: searchField
+            objectName: "searchField"
             anchors.left: parent.left
             anchors.leftMargin: Style.space(28)
             anchors.right: kbdHint.left
@@ -2078,198 +2303,460 @@ FloatingWindow {
             selectByMouse: true
             color: win.ink
             font.family: win.uiFont
-            font.pixelSize: Style.font.bodySmall
+            font.pixelSize: Style.font.body
+            font.weight: Font.Medium
+            Accessible.role: Accessible.EditableText
+            Accessible.name: "Search settings"
             onTextChanged: win.searchQuery = text
+            onActiveFocusChanged: if (activeFocus) win.tipExit(searchBox)
+            Keys.onDownPressed: function(e) { e.accepted = true; win.moveSearchCursor(1) }
+            Keys.onUpPressed: function(e) { e.accepted = true; win.moveSearchCursor(-1) }
+            Keys.onReturnPressed: function(e) { e.accepted = true; win.activateSearchCursor() }
+            Keys.onEnterPressed: function(e) { e.accepted = true; win.activateSearchCursor() }
             Text {
               anchors.fill: parent
               verticalAlignment: TextInput.AlignVCenter
               visible: searchField.text.length === 0
               textFormat: Text.PlainText
-              text: "Search"
-              color: win.dim
+              text: "Search…"
+              color: win.ink3
               font.family: win.uiFont
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.body
             }
           }
+          // Hover for the tooltip over the text area; clicks fall through to
+          // the input, and the key chip keeps its own hover.
+          MouseArea {
+            anchors.left: parent.left
+            anchors.right: kbdHint.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            hoverEnabled: true
+            acceptedButtons: Qt.NoButton
+            cursorShape: Qt.IBeamCursor
+            onContainsMouseChanged: containsMouse && !searchField.activeFocus
+              ? win.tipEnter(searchBox, "Search settings", "/", "below")
+              : win.tipExit(searchBox)
+          }
+          // "/" key chip, or a clear button while there is text.
           Rectangle {
             id: kbdHint
             anchors.right: parent.right
-            anchors.rightMargin: Style.space(6)
+            anchors.rightMargin: Style.space(5)
             anchors.verticalCenter: parent.verticalCenter
             width: Style.space(18)
-            height: Style.space(20)
-            radius: Style.space(3)
+            height: Style.space(18)
+            radius: Style.space(5)
+            readonly property bool clearing: searchField.text.length > 0
+            color: clearing ? (kbdArea.containsMouse ? Util.alpha(win.ink, 0.08) : "transparent") : win.cardBg
+            border.width: clearing ? 0 : 1
+            border.color: win.edge
+            Accessible.role: Accessible.Button
+            Accessible.name: clearing ? "Clear search" : "Focus search"
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: kbdHint.clearing ? "\u{f0156}" : "/"
+              color: kbdHint.clearing && kbdArea.containsMouse ? win.ink : win.ink3
+              font.family: kbdHint.clearing ? win.iconFont : win.monoFont
+              font.pixelSize: Style.font.caption
+            }
+            MouseArea {
+              id: kbdArea
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                if (searchField.text.length > 0) { searchField.text = ""; win.searchQuery = "" }
+                searchField.forceActiveFocus()
+              }
+            }
+          }
+        }
+
+        // Pane navigation, or setting-level search results while searching.
+        Flickable {
+          id: navFlick
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: searchBox.bottom
+          anchors.bottom: helpRow.top
+          anchors.topMargin: Style.space(12)
+          anchors.bottomMargin: Style.space(8)
+          anchors.leftMargin: Style.space(12)
+          anchors.rightMargin: Style.space(12)
+          contentWidth: width
+          contentHeight: win.searching ? resultsCol.implicitHeight : navCol.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          // Groups of panes. A group header collapses its rows.
+          Column {
+            id: navCol
+            visible: !win.searching
+            width: navFlick.width
+            spacing: 0
+
+            Repeater {
+              model: win.paneGroupLabels
+              delegate: Column {
+                id: grp
+                required property string modelData
+                required property int index
+                readonly property bool open: !win.isGroupCollapsed(grp.index)
+                width: navCol.width
+                spacing: Style.space(1)
+
+                Rectangle {
+                  id: grpHdr
+                  objectName: "groupHeader-" + grp.index
+                  width: parent.width
+                  height: Style.space(28)
+                  radius: Style.space(8)
+                  activeFocusOnTab: true
+                  color: grpArea.containsMouse ? win.navHoverBg : "transparent"
+                  border.width: grpHdr.activeFocus ? 2 : 0
+                  border.color: Util.alpha(win.accent, 0.65)
+                  Accessible.role: Accessible.Button
+                  Accessible.name: grp.modelData + (grp.open ? ", expanded" : ", collapsed")
+                  Keys.onReturnPressed: function(e) { e.accepted = true; win.setGroupCollapsed(grp.index, grp.open) }
+                  Keys.onSpacePressed: function(e) { e.accepted = true; win.setGroupCollapsed(grp.index, grp.open) }
+                  Row {
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(10)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(5)
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: grp.modelData
+                      color: grpArea.containsMouse ? win.muted : win.ink3
+                      font.family: win.uiFont
+                      font.pixelSize: Style.font.body
+                      font.weight: Font.Medium
+                      Behavior on color { ColorAnimation { duration: win.motion(150) } }
+                    }
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: "\u{f0140}"
+                      rotation: grp.open ? 0 : -90
+                      color: win.ink3
+                      font.family: win.iconFont
+                      font.pixelSize: Style.font.caption
+                      Behavior on rotation { NumberAnimation { duration: win.motion(200); easing.type: Easing.OutCubic } }
+                    }
+                  }
+                  MouseArea {
+                    id: grpArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: win.setGroupCollapsed(grp.index, grp.open)
+                  }
+                }
+
+                // Rows fold away with height and opacity together.
+                Item {
+                  id: grpBody
+                  width: parent.width
+                  height: grp.open ? grpRows.implicitHeight : 0
+                  opacity: grp.open ? 1 : 0
+                  visible: height > 0
+                  clip: true
+                  Behavior on height { NumberAnimation { duration: win.motion(200); easing.type: Easing.OutCubic } }
+                  Behavior on opacity { NumberAnimation { duration: win.motion(200); easing.type: Easing.OutCubic } }
+
+                  Column {
+                    id: grpRows
+                    width: parent.width
+                    spacing: Style.space(1)
+                    Repeater {
+                      model: win.paneList.filter(function(p) { return p.group === grp.index })
+                      delegate: Rectangle {
+                        id: navBtn
+                        required property var modelData
+                        readonly property bool isActive: win.activePane === modelData.id
+                        readonly property bool lit: isActive || navArea.containsMouse
+                        activeFocusOnTab: grp.open
+                        width: grpRows.width
+                        height: Style.space(28)
+                        radius: Style.space(8)
+                        color: navBtn.isActive ? win.navSelectedBg : (navArea.containsMouse ? win.navHoverBg : "transparent")
+                        border.width: navBtn.activeFocus ? 2 : 0
+                        border.color: Util.alpha(win.accent, 0.65)
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: modelData.title
+                        Accessible.checked: navBtn.isActive
+                        Keys.onReturnPressed: function(e) { e.accepted = true; win.navigateTo(modelData.id) }
+                        Keys.onSpacePressed: function(e) { e.accepted = true; win.navigateTo(modelData.id) }
+
+                        Text {
+                          id: navGlyph
+                          anchors.left: parent.left
+                          anchors.leftMargin: Style.space(10)
+                          anchors.verticalCenter: parent.verticalCenter
+                          width: Style.space(16)
+                          horizontalAlignment: Text.AlignHCenter
+                          textFormat: Text.PlainText
+                          text: modelData.glyph
+                          color: navBtn.lit ? win.ink : win.ink3
+                          font.family: win.iconFont
+                          font.pixelSize: Style.font.subtitle
+                          Behavior on color { ColorAnimation { duration: win.motion(150) } }
+                        }
+                        Text {
+                          anchors.left: navGlyph.right
+                          anchors.leftMargin: Style.space(9)
+                          anchors.right: parent.right
+                          anchors.rightMargin: Style.space(8)
+                          anchors.verticalCenter: parent.verticalCenter
+                          textFormat: Text.PlainText
+                          text: modelData.title
+                          color: navBtn.lit ? win.ink : win.muted
+                          font.family: win.uiFont
+                          font.pixelSize: Style.font.subtitle
+                          font.weight: Font.Medium
+                          elide: Text.ElideRight
+                          Behavior on color { ColorAnimation { duration: win.motion(150) } }
+                        }
+                        MouseArea {
+                          id: navArea
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: win.navigateTo(modelData.id)
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Item { width: 1; height: Style.space(10) }
+              }
+            }
+          }
+
+          // Search results: each matching pane, with its matching settings below it.
+          Column {
+            id: resultsCol
+            visible: win.searching
+            width: navFlick.width
+            spacing: Style.space(1)
+
+            Text {
+              visible: win.searchResults.length === 0 && win.searchResultsFor === win.searchQuery
+              width: parent.width
+              leftPadding: Style.space(10)
+              topPadding: Style.space(6)
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              text: "No settings match “" + win.searchQuery.trim() + "”"
+              color: win.ink3
+              font.family: win.uiFont
+              font.pixelSize: Style.font.body
+            }
+
+            Repeater {
+              model: win.searchResults
+              delegate: Column {
+                id: resGrp
+                required property var modelData
+                width: resultsCol.width
+                spacing: Style.space(1)
+
+                Rectangle {
+                  id: resHead
+                  readonly property bool current: win.searchCursor === resGrp.modelData.headIndex
+                  onCurrentChanged: if (current) win.revealInNav(resHead)
+                  width: parent.width
+                  height: Style.space(28)
+                  radius: Style.space(8)
+                  color: current || resHeadArea.containsMouse ? win.navHoverBg : "transparent"
+                  Accessible.role: Accessible.Button
+                  Accessible.name: resGrp.modelData.title
+                  Text {
+                    id: resGlyph
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(10)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(16)
+                    horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
+                    text: resGrp.modelData.glyph
+                    color: win.ink3
+                    font.family: win.iconFont
+                    font.pixelSize: Style.font.subtitle
+                  }
+                  Text {
+                    anchors.left: resGlyph.right
+                    anchors.leftMargin: Style.space(9)
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: resGrp.modelData.title
+                    color: win.ink
+                    font.family: win.uiFont
+                    font.pixelSize: Style.font.subtitle
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                  }
+                  MouseArea {
+                    id: resHeadArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: win.openSearchResult(resGrp.modelData.pane, null)
+                  }
+                }
+
+                Repeater {
+                  model: resGrp.modelData.rows
+                  delegate: Rectangle {
+                    id: resRow
+                    required property var modelData
+                    readonly property bool current: win.searchCursor === modelData.index
+                    onCurrentChanged: if (current) win.revealInNav(resRow)
+                    width: resGrp.width
+                    height: Math.max(Style.space(28), resRowText.implicitHeight + Style.space(12))
+                    radius: Style.space(8)
+                    color: current || resRowArea.containsMouse ? win.navHoverBg : "transparent"
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.title
+                    Text {
+                      id: resRowText
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(35)
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: resRow.modelData.title
+                      color: resRow.current || resRowArea.containsMouse ? win.ink : win.muted
+                      font.family: win.uiFont
+                      font.pixelSize: Style.font.body
+                      font.weight: Font.Medium
+                      wrapMode: Text.WordWrap
+                      maximumLineCount: 2
+                      elide: Text.ElideRight
+                    }
+                    MouseArea {
+                      id: resRowArea
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: win.openSearchResult(resGrp.modelData.pane, resRow.modelData.item)
+                    }
+                  }
+                }
+
+                Item { width: 1; height: Style.space(8) }
+              }
+            }
+          }
+        }
+
+        // Footer: keyboard shortcuts.
+        Rectangle {
+          id: helpRow
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          anchors.leftMargin: Style.space(12)
+          anchors.rightMargin: Style.space(12)
+          anchors.bottomMargin: Style.space(12)
+          height: Style.space(28)
+          radius: Style.space(8)
+          activeFocusOnTab: true
+          color: win.helpOpen ? win.navSelectedBg : (helpArea.containsMouse ? win.navHoverBg : "transparent")
+          border.width: helpRow.activeFocus ? 2 : 0
+          border.color: Util.alpha(win.accent, 0.65)
+          Accessible.role: Accessible.Button
+          Accessible.name: "Keyboard shortcuts"
+          Keys.onReturnPressed: function(e) { e.accepted = true; win.helpOpen = !win.helpOpen }
+          Keys.onSpacePressed: function(e) { e.accepted = true; win.helpOpen = !win.helpOpen }
+          Text {
+            id: helpGlyph
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(16)
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: "\u{f030c}"
+            color: helpArea.containsMouse || win.helpOpen ? win.ink : win.ink3
+            font.family: win.iconFont
+            font.pixelSize: Style.font.subtitle
+          }
+          Text {
+            anchors.left: helpGlyph.right
+            anchors.leftMargin: Style.space(9)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "Keyboard shortcuts"
+            color: helpArea.containsMouse || win.helpOpen ? win.ink : win.muted
+            font.family: win.uiFont
+            font.pixelSize: Style.font.subtitle
+            font.weight: Font.Medium
+          }
+          Rectangle {
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(5)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(18)
+            height: Style.space(18)
+            radius: Style.space(5)
             color: win.cardBg
             border.width: 1
             border.color: win.edge
             Text {
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: searchField.text.length > 0 ? "×" : "/"
-              color: win.muted
+              text: "?"
+              color: win.ink3
               font.family: win.monoFont
               font.pixelSize: Style.font.caption
             }
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (searchField.text.length > 0) { searchField.text = ""; win.searchQuery = "" }
-                else searchField.forceActiveFocus()
-              }
-            }
           }
-        }
-
-        // Navigation items (8 panes in 3 labeled groups: NOTIFICATIONS, AUTOMATION, LOOK)
-        Column {
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: searchBox.bottom
-          anchors.topMargin: Style.space(12)
-          anchors.leftMargin: Style.space(10)
-          anchors.rightMargin: Style.space(10)
-          spacing: Style.space(2)
-
-          Repeater {
-            model: win.paneList
-            delegate: Column {
-              required property var modelData
-              required property int index
-              width: parent.width
-              spacing: Style.space(2)
-
-              // Group caption before each group (0, 1, 2)
-              Text {
-                visible: index === 0 || modelData.group !== win.paneList[index - 1].group
-                topPadding: index === 0 ? Style.space(2) : Style.space(14)
-                bottomPadding: Style.space(4)
-                leftPadding: Style.space(10)
-                textFormat: Text.PlainText
-                text: win.paneGroupLabels[modelData.group] || ""
-                color: win.ink3
-                font.family: win.uiFont
-                font.pixelSize: Style.font.caption - 1
-                font.weight: Font.DemiBold
-                font.letterSpacing: 0.7
-              }
-
-              Rectangle {
-                id: navBtn
-                readonly property bool isActive: win.activePane === modelData.id
-                readonly property bool hasMatch: win.paneHasMatch(modelData)
-                activeFocusOnTab: true
-                width: parent.width
-                height: Style.space(32)
-                radius: Style.space(7)
-                color: navBtn.isActive ? win.activeNavBg : (navArea.containsMouse ? Util.alpha(win.ink, 0.05) : "transparent")
-                border.width: navBtn.activeFocus ? 2 : 0
-                border.color: Util.alpha(win.accent, 0.65)
-                Accessible.role: Accessible.RadioButton
-                Accessible.name: modelData.title
-                Accessible.checked: navBtn.isActive
-                Keys.onReturnPressed: function(e) { e.accepted = true; win.navigateTo(modelData.id) }
-                Keys.onSpacePressed: function(e) { e.accepted = true; win.navigateTo(modelData.id) }
-
-                Text {
-                  id: navGlyph
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(10)
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  text: modelData.glyph
-                  color: navBtn.isActive ? win.accent : win.ink3
-                  font.family: win.iconFont
-                  font.pixelSize: Style.font.bodySmall
-                }
-                Text {
-                  anchors.left: navGlyph.right
-                  anchors.leftMargin: Style.space(9)
-                  anchors.right: matchDot.visible ? matchDot.left : parent.right
-                  anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  text: modelData.title
-                  color: navBtn.isActive ? win.ink : win.muted
-                  font.family: win.uiFont
-                  font.pixelSize: Style.font.bodySmall
-                  font.weight: navBtn.isActive ? Font.Medium : Font.Normal
-                  elide: Text.ElideRight
-                }
-                Rectangle {
-                  id: matchDot
-                  visible: navBtn.hasMatch && !navBtn.isActive
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(10)
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(6); height: width; radius: width / 2
-                  color: win.accent
-                }
-                MouseArea {
-                  id: navArea
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: win.navigateTo(modelData.id)
-                }
-              }
-            }
-          }
-        }
-
-        // Single-line footer: version in mono ink3 + "?" help button (no tagline)
-        Item {
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.bottom: parent.bottom
-          height: Style.space(46)
-          Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.leftMargin: Style.space(14)
-            anchors.rightMargin: Style.space(14)
-            height: 1
-            color: win.hairline
-          }
-          Text {
-            anchors.left: parent.left
-            anchors.leftMargin: Style.space(16)
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: Brand.NAME + " " + win.appVersion
-            color: win.ink3
-            font.family: win.monoFont
-            font.pixelSize: Style.font.caption
-          }
-          ActionBtn {
-            anchors.right: parent.right
-            anchors.rightMargin: Style.space(14)
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(26)
-            height: Style.space(26)
-            label: "?"
-            accessibleLabel: "Keyboard shortcuts"
-            ghost: !win.helpOpen
-            accentTone: win.helpOpen
+          MouseArea {
+            id: helpArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
             onClicked: win.helpOpen = !win.helpOpen
           }
         }
       }
 
-      // ============================================================== MAIN SCROLLABLE PANE (no top chrome bar!)
-      Flickable {
-        id: contentFlick
+      // ============================================================== CONTENT SHEET
+      Rectangle {
+        id: sheet
         anchors.left: sidebar.right
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
+        anchors.topMargin: Style.space(8)
+        anchors.rightMargin: Style.space(8)
+        anchors.bottomMargin: Style.space(8)
+        radius: Style.space(12)
+        color: win.surface
+        border.width: 1
+        border.color: win.edge
+      }
+
+      Flickable {
+        id: contentFlick
+        anchors.fill: sheet
+        anchors.margins: 1
         contentWidth: width
         contentHeight: mainCol.implicitHeight + Style.space(56)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         QQC.ScrollBar.vertical: QQC.ScrollBar {
           policy: QQC.ScrollBar.AsNeeded
+          topPadding: Style.space(10)
+          bottomPadding: Style.space(10)
           contentItem: Rectangle {
             implicitWidth: 5
             radius: 3
@@ -2279,9 +2766,9 @@ FloatingWindow {
 
         Column {
           id: mainCol
-          readonly property real innerW: Math.min(Style.space(680), contentFlick.width - Style.space(64))
+          readonly property real innerW: Math.min(Style.space(640), contentFlick.width - Style.space(64))
           x: Math.round((contentFlick.width - innerW) / 2)
-          y: Style.space(28)
+          y: Style.space(36)
           width: innerW
           spacing: 0
 
@@ -2303,8 +2790,9 @@ FloatingWindow {
                 text: win.currentPaneMeta.title
                 color: win.ink
                 font.family: win.uiFont
-                font.pixelSize: Math.round(Style.font.title * 1.2)
-                font.weight: Font.DemiBold
+                font.pixelSize: Style.font.display
+                font.weight: Font.Medium
+                font.letterSpacing: -0.16
               }
               Text {
                 width: parent.width
@@ -2314,9 +2802,9 @@ FloatingWindow {
                   : win.pickingColor ? "Click any pixel to pick a color…"
                   : win.currentPaneMeta.subtitle
                 color: win.testAlertNotice.length > 0 ? win.accent
-                  : win.pickingColor ? win.warnTone : win.muted
+                  : win.pickingColor ? win.warnTone : win.ink3
                 font.family: win.uiFont
-                font.pixelSize: Style.font.bodySmall
+                font.pixelSize: Style.font.body
               }
             }
 
@@ -2330,6 +2818,8 @@ FloatingWindow {
                 glyph: "\u{f054c}"
                 label: ""
                 accessibleLabel: "Undo last change"
+                tip: "Undo last change"
+                tipKey: "Ctrl Z"
                 ghost: true
                 interactive: !!(win.service && win.service.canUndoPolicy)
                 onClicked: if (win.service) win.service.undoPolicy()
@@ -2343,6 +2833,7 @@ FloatingWindow {
           }
 
           PluginSettings {
+            readonly property string paneId: "plugins"
             visible: win.activePane === "plugins"
             width: parent.width
             bridge: win.service.plugins
@@ -2352,6 +2843,7 @@ FloatingWindow {
 
           // ========================================================== PANE 0: GENERAL
           Column {
+            readonly property string paneId: "general"
             visible: win.activePane === "general"
             width: parent.width
 
@@ -2588,6 +3080,7 @@ FloatingWindow {
 
           // ========================================================== PANE 1: FOCUS & WORKSPACES
           Column {
+            readonly property string paneId: "focus"
             visible: win.activePane === "focus"
             width: parent.width
 
@@ -3112,6 +3605,7 @@ FloatingWindow {
 
           // ========================================================== PANE 2: APPS & RULES
           Column {
+            readonly property string paneId: "apps"
             visible: win.activePane === "apps"
             width: parent.width
 
@@ -3164,6 +3658,7 @@ FloatingWindow {
 
           // ========================================================== PANE 2B: WEBHOOKS
           Column {
+            readonly property string paneId: "webhooks"
             visible: win.activePane === "webhooks"
             width: parent.width
 
@@ -3255,6 +3750,7 @@ FloatingWindow {
               DisclosureRow {
                 title: "Advanced address"
                 subtitle: win.hookAddressSummary
+                searchExtra: win.hookAdvancedSearch
                 open: win.hookAdvancedOpen
                 onToggled: win.hookAdvancedChoice = !win.hookAdvancedOpen
               }
@@ -3925,6 +4421,7 @@ FloatingWindow {
 
           // ========================================================== PANE 2C: ACTIONS
           Column {
+            readonly property string paneId: "actions"
             visible: win.activePane === "actions"
             width: parent.width
 
@@ -4738,6 +5235,7 @@ FloatingWindow {
 
           // ========================================================== PANE 3: APPEARANCE
           Column {
+            readonly property string paneId: "appearance"
             visible: win.activePane === "appearance"
             width: parent.width
 
@@ -5089,6 +5587,7 @@ FloatingWindow {
 
           // ========================================================== PANE 4: SHORTCUTS
           Column {
+            readonly property string paneId: "shortcuts"
             visible: win.activePane === "shortcuts"
             width: parent.width
 
@@ -5155,6 +5654,63 @@ FloatingWindow {
         }
       }
 
+      // Tooltip: one per window, shown after a short hover and placed against
+      // whatever asked for it.
+      Rectangle {
+        id: tip
+        property Item anchorItem: null
+        property string label: ""
+        property string keyHint: ""
+        property string side: "below"
+        readonly property point anchorPos: anchorItem ? anchorItem.mapToItem(frameRect, 0, 0) : Qt.point(0, 0)
+        z: 40
+        visible: opacity > 0
+        opacity: win.tipShown && anchorItem ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: win.motion(120) } }
+        width: tipRow.implicitWidth + Style.space(16)
+        height: Style.space(26)
+        radius: Style.space(8)
+        color: win.tooltipBg
+        border.width: 1
+        border.color: win.edge
+        x: {
+          if (!anchorItem) return 0
+          var want = side === "below" && anchorItem.width < width ? anchorPos.x + anchorItem.width - width : anchorPos.x + Style.space(side === "below" ? 12 : 0)
+          return Math.max(Style.space(8), Math.min(want, frameRect.width - width - Style.space(8)))
+        }
+        y: !anchorItem ? 0 : side === "above" ? anchorPos.y - height - Style.space(6) : anchorPos.y + anchorItem.height + Style.space(6)
+        Row {
+          id: tipRow
+          anchors.centerIn: parent
+          spacing: Style.space(8)
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: tip.label
+            color: win.ink
+            font.family: win.uiFont
+            font.pixelSize: Style.font.body
+          }
+          Rectangle {
+            visible: tip.keyHint.length > 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: tipKeyText.implicitWidth + Style.space(10)
+            height: Style.space(18)
+            radius: Style.space(5)
+            color: Util.alpha(win.ink, 0.08)
+            Text {
+              id: tipKeyText
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: tip.keyHint
+              color: win.muted
+              font.family: win.monoFont
+              font.pixelSize: Style.font.caption
+            }
+          }
+        }
+      }
+
       // Click-outside backdrop for keyboard help popover
       MouseArea {
         visible: win.helpOpen
@@ -5168,7 +5724,8 @@ FloatingWindow {
         visible: win.helpOpen
         anchors.bottom: parent.bottom
         anchors.left: sidebar.right
-        anchors.margins: Style.space(12)
+        anchors.leftMargin: Style.space(4)
+        anchors.bottomMargin: Style.space(12)
         width: Style.space(264)
         height: helpCol.implicitHeight + Style.space(24)
         radius: Style.space(10)
@@ -5182,11 +5739,13 @@ FloatingWindow {
           x: Style.space(14); y: Style.space(12)
           width: parent.width - Style.space(28)
           spacing: Style.space(7)
-          Text { textFormat: Text.PlainText; text: "KEYBOARD SHORTCUTS"; color: win.ink3; font.family: win.uiFont; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold; font.letterSpacing: 0.7 }
+          Text { textFormat: Text.PlainText; text: "Keyboard shortcuts"; color: win.ink; font.family: win.uiFont; font.pixelSize: Style.font.body; font.weight: Font.Medium }
           Repeater {
             model: [
               { k: "Ctrl+1–8", v: "Switch panes" },
-              { k: "/",        v: "Focus search" },
+              { k: "/",        v: "Search settings" },
+              { k: "↑ ↓ Enter", v: "Pick a search result" },
+              { k: "?",        v: "Show these shortcuts" },
               { k: "Ctrl+Z",   v: "Undo last change" },
               { k: "Esc",      v: "Blur / close window" }
             ]

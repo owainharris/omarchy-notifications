@@ -188,11 +188,16 @@ FocusScope {
     property string label: ""
     property string variant: "neutral" // primary | neutral | text | dangerSoft | icon
     property bool active: false
+    // Horizontal padding, and a square glyph-only form for tight rows.
+    property real hpad: variant === "text" ? Style.space(10) : Style.space(22)
+    property bool iconOnly: false
+    // Width with the label shown, whatever iconOnly is.
+    readonly property real labeledWidth: btnGlyph.implicitWidth + (label.length > 0 ? btnRow.spacing + btnLabel.implicitWidth : 0) + hpad
     signal hit()
     activeFocusOnTab: true
     readonly property bool isIcon: variant === "icon"
     height: isIcon ? Style.space(24) : Style.space(28)
-    width: isIcon ? height : (variant === "text" ? btnRow.implicitWidth + Style.space(10) : btnRow.implicitWidth + Style.space(22))
+    width: isIcon || iconOnly ? height : btnRow.implicitWidth + hpad
     radius: isIcon ? Style.space(6) : Style.space(7)
     color: {
       if (variant === "primary") return btnHover.hovered ? root.themeAccentHover : root.themeAccentInk
@@ -214,6 +219,7 @@ FocusScope {
       anchors.centerIn: parent
       spacing: Style.space(6)
       Text {
+        id: btnGlyph
         visible: btn.glyph.length > 0
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
@@ -226,7 +232,8 @@ FocusScope {
         font.pixelSize: Style.font.bodySmall
       }
       Text {
-        visible: !btn.isIcon && btn.label.length > 0
+        id: btnLabel
+        visible: !btn.isIcon && !btn.iconOnly && btn.label.length > 0
         anchors.verticalCenter: parent.verticalCenter
         width: Math.min(implicitWidth, Style.space(200))
         elide: Text.ElideRight
@@ -538,26 +545,14 @@ FocusScope {
             visible: opacity > 0
             Behavior on opacity { NumberAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
 
-            V3Btn {
-              visible: !entry.isMedia && !root.isCritical && !root.isApprovalCard
-              variant: "icon"
-              glyph: "\u{f0674}"
-              label: root.t("action.sendToAi", "Send to AI")
-              active: root.composing
-              onHit: root.composing = !root.composing
-            }
+            // Send to AI, Copy, Snooze, Mute and Close sit in the action row
+            // below; ··· opens the Actions rules that match this card.
             V3Btn {
               variant: "icon"
               glyph: "\u{f01d8}"
               label: root.t("action.more", "More actions")
               active: root.overflowOpen
               onHit: root.overflowOpen = !root.overflowOpen
-            }
-            V3Btn {
-              variant: "icon"
-              glyph: "\u{f0156}"
-              label: root.showStackHint && root.stackExtraCount > 0 ? "Close group" : "Close notification"
-              onHit: root.clearRequested()
             }
           }
 
@@ -605,11 +600,12 @@ FocusScope {
           Item {
             width: parent.width
             height: titleText.implicitHeight
-            visible: titleText.text.length > 0
+            // Stacked cards keep it for their ··· and time even with no summary.
+            visible: titleText.text.length > 0 || root.compactChild
 
             Text {
               id: titleText
-              width: parent.width - (compactChildTime.visible ? compactChildTime.implicitWidth + Style.space(8) : 0)
+              width: parent.width - (compactChildMeta.visible ? compactChildMeta.implicitWidth + Style.space(8) : 0)
               textFormat: Text.PlainText
               text: String(entry.summary || "")
               color: (root.unread || root.isInteractive || root.isCritical || root.isBanner) ? root.textPrimary : root.textSecondary
@@ -621,17 +617,34 @@ FocusScope {
               elide: Text.ElideRight
             }
 
-            Text {
-              id: compactChildTime
+            // Cards inside an expanded stack drop the header, so its ··· sits
+            // beside the timestamp here.
+            Row {
+              id: compactChildMeta
               visible: root.compactChild
               anchors.right: parent.right
               anchors.top: parent.top
-              textFormat: Text.PlainText
-              text: root.formatAgo()
-              color: root.textMuted
-              font.family: root.uiFont
-              font.pixelSize: Style.font.caption
-              font.features: ({ "tnum": 1 })
+              spacing: Style.space(4)
+              V3Btn {
+                anchors.verticalCenter: compactChildTime.verticalCenter
+                opacity: root.hot ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
+                variant: "icon"
+                glyph: "\u{f01d8}"
+                label: root.t("action.more", "More actions")
+                active: root.overflowOpen
+                onHit: root.overflowOpen = !root.overflowOpen
+              }
+              Text {
+                id: compactChildTime
+                textFormat: Text.PlainText
+                text: root.formatAgo()
+                color: root.textMuted
+                font.family: root.uiFont
+                font.pixelSize: Style.font.caption
+                font.features: ({ "tnum": 1 })
+              }
             }
           }
 
@@ -1150,12 +1163,111 @@ FocusScope {
         }
       }
 
-      // Overflow actions (opened from hover/focus ···)
+      // Quick actions: always shown, on one row. When labels would not fit,
+      // buttons drop to their glyph one at a time: Close first, Send to AI last.
+      Item {
+        id: quickRow
+        width: parent.width
+        height: Style.space(28)
+        readonly property real gap: Style.space(4)
+        readonly property real pad: Style.space(14)
+        readonly property var collapseOrder: [qClose, qHide, qMute, qSnooze, qCopy, qAi].filter(function(b) { return b.wanted })
+        // Width of the row with the first `n` buttons of collapseOrder as glyphs.
+        function rowWidth(n) {
+          var w = 0
+          for (var i = 0; i < collapseOrder.length; i++)
+            w += (i < n ? collapseOrder[i].height : collapseOrder[i].labeledWidth) + gap
+          return w - gap
+        }
+        readonly property int level: {
+          for (var n = 0; n < collapseOrder.length; n++) if (rowWidth(n) <= width) return n
+          return collapseOrder.length
+        }
+        function glyphOnly(b) { return collapseOrder.indexOf(b) < level }
+
+        Row {
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: quickRow.gap
+          V3Btn {
+            id: qAi
+            readonly property bool wanted: true
+            hpad: quickRow.pad
+            iconOnly: quickRow.glyphOnly(qAi)
+            glyph: root.composing ? "\u{f0156}" : "\u{f0674}"
+            label: root.composing ? root.t("action.cancel", "Cancel") : root.t("action.sendToAi", "Send to AI")
+            active: root.composing
+            onHit: root.composing = !root.composing
+          }
+          V3Btn {
+            id: qCopy
+            readonly property bool wanted: true
+            hpad: quickRow.pad
+            iconOnly: quickRow.glyphOnly(qCopy)
+            glyph: root.copiedAll ? "\u{f012c}" : "\u{f018f}"
+            label: root.copiedAll ? root.t("action.copied", "Copied") : root.t("action.copy", "Copy")
+            active: root.copiedAll
+            onHit: root.copyNotificationText()
+          }
+          V3Btn {
+            id: qSnooze
+            readonly property bool wanted: root.allowSnooze
+            visible: wanted
+            hpad: quickRow.pad
+            iconOnly: quickRow.glyphOnly(qSnooze)
+            glyph: "\u{f068e}"
+            label: root.t("action.snooze", "Snooze")
+            active: root.snoozing
+            onHit: root.snoozing = !root.snoozing
+          }
+          V3Btn {
+            id: qMute
+            readonly property bool wanted: true
+            hpad: quickRow.pad
+            iconOnly: quickRow.glyphOnly(qMute)
+            glyph: "\u{f009b}"
+            label: root.t("action.mute", "Mute")
+            onHit: root.muteAppRequested()
+          }
+          V3Btn {
+            id: qHide
+            readonly property bool wanted: root.isBanner
+            visible: wanted
+            hpad: quickRow.pad
+            iconOnly: quickRow.glyphOnly(qHide)
+            glyph: "\u{f06d1}"
+            label: root.t("action.hide", "Hide")
+            onHit: root.hidePopupRequested()
+          }
+        }
+        V3Btn {
+          id: qClose
+          readonly property bool wanted: true
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          hpad: quickRow.pad
+          iconOnly: quickRow.glyphOnly(qClose)
+          glyph: "\u{f0156}"
+          label: root.t("action.close", "Close")
+          variant: "dangerSoft"
+          onHit: root.clearRequested()
+        }
+      }
+
+      // Actions rules that match this card (opened from ···).
       Flow {
         id: overflowRow
         visible: root.overflowOpen
         width: parent.width
         spacing: Style.space(6)
+        Text {
+          visible: root.matchingRules.length === 0
+          textFormat: Text.PlainText
+          text: root.t("action.noRules", "No Actions rules match this notification")
+          color: root.textMuted
+          font.family: root.uiFont
+          font.pixelSize: Style.font.caption
+        }
         Repeater {
           model: root.matchingRules
           delegate: V3Btn {
@@ -1166,48 +1278,6 @@ FocusScope {
             variant: "neutral"
             onHit: root.runRule(modelData)
           }
-        }
-        V3Btn {
-          height: Style.space(26)
-          glyph: root.composing ? "\u{f0156}" : "\u{f0674}"
-          label: root.composing ? root.t("action.cancel", "Cancel") : root.t("action.sendToAi", "Send to AI")
-          active: root.composing
-          onHit: root.composing = !root.composing
-        }
-        V3Btn {
-          height: Style.space(26)
-          glyph: root.copiedAll ? "\u{f012c}" : "\u{f018f}"
-          label: root.copiedAll ? root.t("action.copied", "Copied") : root.t("action.copy", "Copy")
-          active: root.copiedAll
-          onHit: root.copyNotificationText()
-        }
-        V3Btn {
-          visible: root.allowSnooze
-          height: Style.space(26)
-          glyph: "\u{f068e}"
-          label: root.t("action.snooze", "Snooze")
-          active: root.snoozing
-          onHit: root.snoozing = !root.snoozing
-        }
-        V3Btn {
-          height: Style.space(26)
-          glyph: "\u{f009b}"
-          label: root.t("action.mute", "Mute")
-          onHit: root.muteAppRequested()
-        }
-        V3Btn {
-          visible: root.isBanner
-          height: Style.space(26)
-          glyph: "\u{f06d1}"
-          label: root.t("action.hide", "Hide")
-          onHit: root.hidePopupRequested()
-        }
-        V3Btn {
-          height: Style.space(26)
-          glyph: "\u{f0156}"
-          label: root.t("action.close", "Close")
-          variant: "dangerSoft"
-          onHit: root.clearRequested()
         }
       }
     }
