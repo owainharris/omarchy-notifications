@@ -106,6 +106,7 @@ test("reconcileGuards replays unpersisted revocations against replacement broker
   Rules.recordGuard(revoked, removing, "approval", "app", rowApprove, { enabled: false }, 4, 0)
   Rules.recordGuard(revoked, removing, "remove", "reinst", rowReinstalled, {}, 5, 0)
 
+  Rules.recordGuard(revoked, removing, "approval", "dis", rowDisable, { enabled:false }, 9, 0)
   const replacementRows = [
     { manifest: { id: "rem" }, instance: "inst-rem", session: "s2-rem", enabled: true, approval: true },
     { manifest: { id: "dis" }, instance: "inst-dis", session: "s2-dis", enabled: true, approval: true },
@@ -116,6 +117,7 @@ test("reconcileGuards replays unpersisted revocations against replacement broker
 
   assert.deepEqual(replay, [
     { op: "remove", owner: "rem" },
+    { op: "approval", owner: "dis", fields: { enabled:false } },
     { op: "toggle", owner: "dis" },
     { op: "approval", owner: "app", fields: { enabled: false } }
   ])

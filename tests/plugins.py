@@ -83,6 +83,19 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 out.writestr(entry, content)
         return path
 
+    async def test_shortcut_rpc_can_outlast_lua_deadline(self):
+        await self.install(self.package("""
+        commands.handle("last", function()
+          assert(shortcuts.register("last","SUPER + ALT + B","last"))
+          assert(storage.set("finished", true))
+        end)
+        """))
+        self.host.sync = lambda: asyncio.sleep(4.2)
+        await self.host.dispatch(dict(op="command", owner="example.build-desk", command="last"))
+        async with asyncio.timeout(7):
+            while not self.host.rows[0]["storage"].get("finished"):
+                await asyncio.sleep(.05)
+
     async def test_lifecycle(self):
         await self.install(EXAMPLES / "quiet-player.json")
         await self.install(EXAMPLES / "build-desk.zip")
@@ -572,6 +585,17 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         self.assertEqual(alpha["storage"].get("seen"), "while-syncing")
         self.assertEqual(alpha["models"]["build"]["text"], "seen:while-syncing")
+
+        # Simulate a broker restart from exactly these durable files.
+        import shutil
+        restart_state = self.root / "restart-state"
+        shutil.copytree(self.host.state, restart_state / "watchout")
+        with patch.dict(os.environ, XDG_STATE_HOME=str(restart_state)):
+            recovered = broker.Host()
+            try:
+                self.assertEqual(recovered.find("example.alpha")["storage"]["seen"], "while-syncing")
+            finally:
+                recovered.lock.close()
 
         # Release sync to fail and verify transactional rollback preserves alpha's update.
         release_sync.set()

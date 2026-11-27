@@ -74,7 +74,22 @@ class Host:
         self.journal = self.state / "plugin-transition.json"
         if self.journal.exists():
             intent = json.loads(self.journal.read_text())
-            if "recover" in intent:
+            if "owner" in intent:
+                owner = intent["owner"]
+                current = self.find(owner)
+                if "bindings" in intent:
+                    if current:
+                        current["bindings"] = intent["bindings"]
+                elif current:
+                    index = self.rows.index(current)
+                    self.rows.pop(index)
+                    if intent["row"] is not None:
+                        self.rows.insert(index, intent["row"])
+                elif intent["row"] is not None:
+                    self.rows.append(intent["row"])
+                self.save()
+                atomic_json(self.journal, {"retry": True})
+            elif "recover" in intent:
                 self.rows = intent["recover"]
                 self.save()
                 atomic_json(self.journal, {"retry": True})
@@ -223,7 +238,7 @@ class Host:
             self._check_binding(row, key, combo)
             require(not self.journal.exists(), "Shortcut cleanup pending")
             old = row["bindings"].copy()
-            atomic_json(self.journal, {"recover": self.rows})
+            atomic_json(self.journal, {"owner": row["manifest"]["id"], "bindings": old})
             row["bindings"][key] = dict(combo=combo, command=command)
             try:
                 self.save()
@@ -290,7 +305,7 @@ class Host:
             self.save()
             self.snapshot()
             if had_bindings:
-                atomic_json(self.journal, {"recover": self.rows})
+                atomic_json(self.journal, {"retry": True})
                 self._schedule_reconcile()
         else:
             if attached:
@@ -443,7 +458,7 @@ class Host:
             needs_sync = bool(candidate["bindings"] or row and row["bindings"])
             try:
                 if needs_sync:
-                    atomic_json(self.journal, {"recover": before})
+                    atomic_json(self.journal, {"owner": owner, "row": row})
                 self.save()
                 if needs_sync:
                     await self.sync()
@@ -569,7 +584,7 @@ class Host:
                 if op == "remove":
                     needs_sync = bool(row["bindings"]) or self.journal.exists()
                     atomic_json(
-                        self.journal, {"recover": [r for r in self.rows if r is not row]}
+                        self.journal, {"owner": owner, "row": None}
                     )
                     self.stop(owner)
                     self.clear_storage_rev(row)
@@ -580,12 +595,7 @@ class Host:
                         or self.journal.exists()
                     )
                     if needs_sync:
-                        target = (
-                            [candidate if r is row else r for r in self.rows]
-                            if revoking
-                            else before
-                        )
-                        atomic_json(self.journal, {"recover": target})
+                        atomic_json(self.journal, {"owner": owner, "row": candidate if revoking else row})
                     self.rows[self.rows.index(row)] = candidate
                 elif op == "approval":
                     row["approval"] = m["enabled"] is True

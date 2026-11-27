@@ -1512,7 +1512,6 @@ Item {
       if (entries[ki].key === entry.key) { keptEntry = true; break }
     }
     if (!entry.transient) saveHistory()
-    if (!keptEntry) return
 
     if (!isCoalescedUpdate && !entry.pluginOwner) automaticActions(entry)
 
@@ -1521,6 +1520,7 @@ Item {
     var overrides = entry.pluginDecision || pluginBridge.decide(entry,pluginAppKey(entry))
     if (overrides.banner !== undefined) decision.showBanner = overrides.banner
     if (overrides.sound !== undefined) decision.playSound = overrides.sound
+    decision.showBanner = keptEntry && decision.showBanner
     if (decision.showBanner) {
       var isAsk = entry.hasInlineReply || entry.actions.length > 0 || entry.urgency === 2
       var timeoutMs = Policy.bannerTimeoutMs({ isMedia: entry.isMedia, isAsk: isAsk, durationMs: bannerDurationMs, keepUntilActed: keepBannersUntilActed })

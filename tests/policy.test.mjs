@@ -611,7 +611,12 @@ test("Service.qml publishEntry cleans evicted liveRefs, banners and thumbnails w
   s.publishEntry(prompt1, s.entries.slice(), false, 1)
   s.publishEntry(plain1, s.entries.slice(), false, 2)
   // Publishing plain2 (closed) when maxItems=2 evicts closed/non-actionable first, keeping prompt1 alive!
+  const effects = []
+  s.automaticActions = () => effects.push("action")
+  s.pluginBridge.event = () => effects.push("event")
+  s.showBanner = () => effects.push("banner")
   s.publishEntry(plain2, s.entries.slice(), false, 3)
+  assert.deepEqual(effects, ["action", "event"])
   assert.deepEqual(Array.from(s.entries, e => e.key), ["plain1", "prompt1"])
   assert.equal(liveRefs.prompt1 !== undefined, true)
 

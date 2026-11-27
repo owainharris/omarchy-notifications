@@ -73,7 +73,7 @@ class Worker:
         self.proc.stdin.write(json.dumps(value).encode() + b"\n")
         await self.proc.stdin.drain()
 
-    async def receive(self, key, expected):
+    async def receive(self, key, expected, deadline=None):
         while True:
             msg = await self.read()
             if msg.get(key) == expected:
@@ -84,7 +84,19 @@ class Worker:
             )
             response = {"id": msg["id"]}
             try:
-                response["value"] = await self.call(msg["method"], *msg["args"])
+                if deadline and msg["method"] == "shortcuts.register":
+                    loop = asyncio.get_running_loop()
+                    remaining = deadline.when() - loop.time()
+                    deadline.reschedule(None)
+                    try:
+                        async with asyncio.timeout(30):
+                            response["value"] = await self.call(msg["method"], *msg["args"])
+                    except TimeoutError:
+                        response["error"] = "Shortcut registration timed out"
+                    finally:
+                        deadline.reschedule(loop.time() + remaining)
+                else:
+                    response["value"] = await self.call(msg["method"], *msg["args"])
             except (TypeError, ValueError, KeyError) as exc:
                 response["error"] = str(exc) or "invalid"
             await self.send(response)
@@ -208,7 +220,8 @@ class Worker:
                 self.seq += 1
                 serial = self.seq
                 await self.send(dict(message, id=serial))
-                await asyncio.wait_for(self.receive("done", serial), 4)
+                async with asyncio.timeout(4) as deadline:
+                    await self.receive("done", serial, deadline)
         except Exception as exc:
             self.host.failed(self, str(exc) or "Lua callback timed out")
 
