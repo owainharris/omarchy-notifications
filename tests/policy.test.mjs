@@ -544,3 +544,194 @@ test("drawerColumns fits equal columns of at least the minimum width", () => {
   assert.deepEqual(plain(Policy.drawerColumns(300, 420, 12)), { count: 1, width: 300 })
   assert.deepEqual(plain(Policy.drawerColumns(0, 420, 12)), { count: 1, width: 0 })
 })
+
+test("evictEntries evicts closed and non-actionable history first, keeping pending live prompts reachable until hard limit", () => {
+  const closedOld = { key: "c1", live: false, actions: [] }
+  const closedNew = { key: "c2", live: false, actions: [{ id: "approve" }] }
+  const livePlain = { key: "p1", live: true, actions: [], hasInlineReply: false }
+  const liveMedia = { key: "m1", live: true, isMedia: true, actions: [{ id: "play" }] }
+  const livePromptOld = { key: "a1", live: true, actions: [{ id: "approve" }, { id: "decline" }] }
+  const liveReply = { key: "r1", live: true, actions: [], hasInlineReply: true }
+  const livePromptNew = { key: "a2", live: true, actions: [{ id: "approve" }] }
+
+  const list = [livePromptNew, livePlain, liveMedia, liveReply, closedNew, livePromptOld, closedOld]
+  // Limit 4: should drop closedOld, closedNew, then liveMedia (oldest non-actionable live), keeping prompts + newest livePlain.
+  const r1 = Policy.evictEntries(list, 4)
+  assert.deepEqual(Array.from(r1.kept, e => e.key), ["a2", "p1", "r1", "a1"])
+  assert.deepEqual(Array.from(r1.evicted, e => e.key), ["c1", "c2", "m1"])
+
+  // Limit 3: also drops livePlain; all three pending live prompts remain reachable in newest-first order.
+  const r2 = Policy.evictEntries(list, 3)
+  assert.deepEqual(Array.from(r2.kept, e => e.key), ["a2", "r1", "a1"])
+  assert.deepEqual(Array.from(r2.evicted, e => e.key), ["c1", "c2", "m1", "p1"])
+
+  // Hard limit 2 with only pending live prompts: evicts oldest pending prompt (a1) so caller can dismiss it.
+  const r3 = Policy.evictEntries([livePromptNew, liveReply, livePromptOld], 2)
+  assert.deepEqual(Array.from(r3.kept, e => e.key), ["a2", "r1"])
+  assert.deepEqual(Array.from(r3.evicted, e => e.key), ["a1"])
+})
+
+test("Service.qml publishEntry cleans evicted liveRefs, banners and thumbnails without evicting pending prompts early", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../Service.qml"), "utf8")
+  const dismissedRefs = []
+  const dismissedBanners = []
+  const removedThumbs = []
+  const liveRefs = {
+    prompt1: { dismiss() { dismissedRefs.push("prompt1") } },
+    plain1: { dismiss() { dismissedRefs.push("plain1") } },
+    prompt2: { dismiss() { dismissedRefs.push("prompt2") } },
+    prompt3: { dismiss() { dismissedRefs.push("prompt3") } }
+  }
+  const s = vm.createContext({
+    Policy,
+    entries: [],
+    liveRefs,
+    maxItems: 2,
+    policy: Policy.defaultPolicy(),
+    soundEnabled: false,
+    service: { currentPage: 1 },
+    bannerDurationMs: 7000,
+    keepBannersUntilActed: false,
+    pluginBridge: { decide() { return {} }, event() {} },
+    pluginAppKey() { return "" },
+    saveHistory() {},
+    automaticActions() {},
+    showBanner() {},
+    playSound() {},
+    dismissBanner(k) { dismissedBanners.push(k) },
+    removeThumb(e) { removedThumbs.push(e.key) }
+  })
+  const start = src.indexOf("  function publishEntry(")
+  assert.ok(start >= 0)
+  vm.runInContext(src.slice(start, src.indexOf("\n  }", start) + 4), s)
+
+  const prompt1 = { key: "prompt1", live: true, actions: [{ id: "approve" }], ts: 1 }
+  const plain1 = { key: "plain1", live: true, actions: [], ts: 2 }
+  const plain2 = { key: "plain2", live: false, actions: [], ts: 3 }
+  s.publishEntry(prompt1, s.entries.slice(), false, 1)
+  s.publishEntry(plain1, s.entries.slice(), false, 2)
+  // Publishing plain2 (closed) when maxItems=2 evicts closed/non-actionable first, keeping prompt1 alive!
+  const effects = []
+  s.automaticActions = () => effects.push("action")
+  s.pluginBridge.event = () => effects.push("event")
+  s.showBanner = () => effects.push("banner")
+  s.publishEntry(plain2, s.entries.slice(), false, 3)
+  assert.deepEqual(effects, ["action", "event"])
+  assert.deepEqual(Array.from(s.entries, e => e.key), ["plain1", "prompt1"])
+  assert.equal(liveRefs.prompt1 !== undefined, true)
+
+  // Now push two more pending prompts so hard limit (2) is exceeded: oldest pending prompt1 must be explicitly dismissed.
+  const prompt2 = { key: "prompt2", live: true, actions: [{ id: "approve" }], ts: 4 }
+  const prompt3 = { key: "prompt3", live: true, actions: [{ id: "approve" }], ts: 5 }
+  s.publishEntry(prompt2, s.entries.slice(), false, 4)
+  assert.deepEqual(Array.from(s.entries, e => e.key), ["prompt2", "prompt1"])
+  assert.ok(dismissedRefs.includes("plain1"))
+  assert.ok(dismissedBanners.includes("plain1"))
+  assert.equal(liveRefs.plain1, undefined)
+
+  s.publishEntry(prompt3, s.entries.slice(), false, 5)
+  assert.deepEqual(Array.from(s.entries, e => e.key), ["prompt3", "prompt2"])
+  assert.ok(dismissedRefs.includes("prompt1"))
+  assert.ok(dismissedBanners.includes("prompt1"))
+  assert.ok(removedThumbs.includes("prompt1"))
+  assert.equal(liveRefs.prompt1, undefined)
+})
+
+test("createPolicyPersistQueue serializes persistence before shortcut sync, records signature only on success, retries failures and prevents older writes winning", () => {
+  const trace = []
+  let retryScheduled = null
+  let pendingWritePolicy = null
+  let pendingWriteQuiet = null
+  let pendingSync = null
+
+  const queue = Policy.createPolicyPersistQueue({
+    retryBaseMs: 50,
+    retryMaxMs: 500,
+    writePolicy(payload, done) {
+      trace.push(["writePolicy", payload])
+      pendingWritePolicy = done
+    },
+    writeQuiet(payload, done) {
+      trace.push(["writeQuiet", payload])
+      pendingWriteQuiet = done
+    },
+    syncShortcuts(done) {
+      trace.push(["syncShortcuts"])
+      pendingSync = done
+    },
+    scheduleRetry(delay, count) {
+      retryScheduled = { delay, count }
+    },
+    cancelRetry() {
+      retryScheduled = null
+    }
+  })
+
+  // Enqueue v1; while v1 writePolicy is in flight, enqueue v2 then v3 (v2 must be coalesced away).
+  queue.enqueue({ policyJson: "P1", quietJson: "Q1", shortcutsSig: "S1" })
+  queue.enqueue({ policyJson: "P2", quietJson: "Q2", shortcutsSig: "S2" })
+  queue.enqueue({ policyJson: "P3", quietJson: "Q3", shortcutsSig: "S3" })
+  assert.equal(trace.length, 1)
+  assert.deepEqual(trace[0], ["writePolicy", "P1"])
+
+  // Finish P1 writePolicy: because P3 is pending, stale Q1 and syncShortcuts must be skipped and P3 starts next!
+  const doneP1 = pendingWritePolicy
+  pendingWritePolicy = null
+  doneP1(true)
+  assert.deepEqual(trace, [
+    ["writePolicy", "P1"],
+    ["writePolicy", "P3"]
+  ])
+  assert.equal(queue.lastSyncedShortcuts(), "")
+
+  // Finish P3 writePolicy -> writeQuiet -> syncShortcuts (fail once).
+  pendingWritePolicy(true)
+  assert.deepEqual(trace.at(-1), ["writeQuiet", "Q3"])
+  pendingWriteQuiet(true)
+  assert.deepEqual(trace.at(-1), ["syncShortcuts"])
+  pendingSync(false, "hyprctl busy")
+
+  // Signature MUST NOT be recorded on failure, and retry must be scheduled.
+  assert.equal(queue.lastSyncedShortcuts(), "")
+  assert.equal(queue.lastError(), "hyprctl busy")
+  assert.deepEqual(retryScheduled, { delay: 50, count: 1 })
+
+  // Retry succeeds -> signature is recorded only now.
+  queue.enqueue({ policyJson: "P3", quietJson: "Q3", shortcutsSig: "S3" })
+  assert.equal(retryScheduled, null)
+  pendingWritePolicy(true)
+  pendingWriteQuiet(true)
+  pendingSync(true)
+  assert.equal(queue.lastSyncedShortcuts(), "S3")
+  assert.equal(queue.lastError(), "")
+  assert.equal(queue.retryCount(), 0)
+
+  // Subsequent non-shortcut policy write (same shortcutsSig S3) skips syncShortcuts.
+  const beforeLen = trace.length
+  queue.enqueue({ policyJson: "P4", quietJson: "Q4", shortcutsSig: "S3" })
+  pendingWritePolicy(true)
+  pendingWriteQuiet(true)
+  assert.deepEqual(trace.slice(beforeLen), [
+    ["writePolicy", "P4"],
+    ["writeQuiet", "Q4"]
+  ])
+
+  // Policy write failure must NOT run writeQuiet or syncShortcuts.
+  const beforeFailLen = trace.length
+  queue.enqueue({ policyJson: "P5", quietJson: "Q5", shortcutsSig: "S5" })
+  pendingWritePolicy(false, "ENOSPC")
+  assert.deepEqual(trace.slice(beforeFailLen), [["writePolicy", "P5"]])
+  assert.equal(queue.lastSyncedShortcuts(), "S3")
+  assert.equal(queue.lastError(), "ENOSPC")
+  assert.equal(retryScheduled.count, 1)
+})
+
+test("Service.qml streams history and policy persistence via stdin rather than argv", () => {
+  const svc = fs.readFileSync(path.join(__dirname, "../Service.qml"), "utf8")
+  const writer = fs.readFileSync(path.join(__dirname, "../components/AtomicFileWriter.qml"), "utf8")
+  assert.doesNotMatch(svc, /os\.write\(fd,\s*sys\.argv\[2\]/)
+  assert.doesNotMatch(svc, /Quickshell\.execDetached\(\[\s*shortcutsHelper/)
+  assert.match(writer, /sys\.stdin\.buffer\.read\(\)/)
+  assert.match(writer, /os\.replace\(tmp,\s*p\)/)
+  assert.match(svc, /Policy\.createPolicyPersistQueue\(/)
+})

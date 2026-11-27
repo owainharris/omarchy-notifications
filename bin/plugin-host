@@ -9,7 +9,6 @@ import os
 import re
 import shutil
 import sys
-import subprocess
 import uuid
 from pathlib import Path
 
@@ -17,6 +16,29 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE.parent / "lib/plugins"))
 from package import inspect_package, require, file_hashes
 from runtime import Worker
+
+MAX_FRAME_BYTES = 1024 * 1024
+
+
+async def read_frame(stream):
+    try:
+        return await stream.readuntil(b"\n")
+    except asyncio.IncompleteReadError as exc:
+        return exc.partial
+    except asyncio.LimitOverrunError as exc:
+        discard = max(1, exc.consumed)
+        while True:
+            chunk = await stream.read(discard)
+            if not chunk:
+                break
+            try:
+                await stream.readuntil(b"\n")
+                break
+            except asyncio.IncompleteReadError:
+                break
+            except asyncio.LimitOverrunError as more:
+                discard = max(1, more.consumed)
+        raise ValueError("Input frame exceeds size limit")
 
 
 def xdg(name, default):
@@ -52,7 +74,22 @@ class Host:
         self.journal = self.state / "plugin-transition.json"
         if self.journal.exists():
             intent = json.loads(self.journal.read_text())
-            if "recover" in intent:
+            if "owner" in intent:
+                owner = intent["owner"]
+                current = self.find(owner)
+                if "bindings" in intent:
+                    if current:
+                        current["bindings"] = intent["bindings"]
+                elif current:
+                    index = self.rows.index(current)
+                    self.rows.pop(index)
+                    if intent["row"] is not None:
+                        self.rows.insert(index, intent["row"])
+                elif intent["row"] is not None:
+                    self.rows.append(intent["row"])
+                self.save()
+                atomic_json(self.journal, {"retry": True})
+            elif "recover" in intent:
                 self.rows = intent["recover"]
                 self.save()
                 atomic_json(self.journal, {"retry": True})
@@ -61,6 +98,59 @@ class Host:
         self.hashes = {}
         self.review_task = None
         self.recovery_error = ""
+        self.tx_lock = asyncio.Lock()
+        self.background_tasks = set()
+        self.storage_revs = {}
+
+    def _row_token(self, row):
+        return (row["manifest"]["id"], row.get("session", ""))
+
+    def storage_rev(self, row):
+        return self.storage_revs.get(self._row_token(row), 0) if row else 0
+
+    def mark_storage_write(self, row):
+        token = self._row_token(row)
+        self.storage_revs[token] = self.storage_revs.get(token, 0) + 1
+
+    def clear_storage_rev(self, row):
+        if row:
+            self.storage_revs.pop(self._row_token(row), None)
+
+    def is_active_row(self, worker):
+        owner = worker.manifest["id"]
+        return (
+            worker.active
+            and self.workers.get(owner) is worker
+            and self.find(owner) is worker.row
+        )
+
+    def _spawn(self, coro):
+        task = asyncio.create_task(coro)
+        self.background_tasks.add(task)
+        task.add_done_callback(self.background_tasks.discard)
+        return task
+
+    def _schedule_reconcile(self):
+        async def run():
+            async with self.tx_lock:
+                if self.journal.exists():
+                    await self.reconcile()
+
+        self._spawn(run())
+
+    def _schedule_failed_commit(self, row, had_bindings):
+        async def run():
+            async with self.tx_lock:
+                if self.find(row["manifest"]["id"]) is not row:
+                    return
+                self.save()
+                if had_bindings or self.journal.exists():
+                    atomic_json(self.journal, {"retry": True})
+                    await self.reconcile()
+                else:
+                    self.snapshot()
+
+        self._spawn(run())
 
     def emit(self, **msg):
         print(json.dumps(msg), flush=True)
@@ -94,7 +184,7 @@ class Host:
             if re.fullmatch(r"pkg-[0-9a-f]{32}", path.name) and path.name not in keep:
                 shutil.rmtree(path)
 
-    def bind(self, row, key, combo, command):
+    def _check_binding(self, row, key, combo):
         require(
             isinstance(combo, str)
             and re.fullmatch(r"(?:[A-Z0-9_]+ \+ ){1,4}[A-Za-z0-9_]+", combo),
@@ -116,24 +206,57 @@ class Host:
         require(
             key in row["bindings"] or len(row["bindings"]) < 64, "Shortcut count limit"
         )
+
+    def _check_row_bindings(self, row):
+        if not row["enabled"] or not row["bindings"]:
+            return
+        other = {
+            s["combo"]
+            for r in self.rows
+            if r["enabled"] and r["manifest"]["id"] != row["manifest"]["id"]
+            for s in r["bindings"].values()
+        }
+        for binding in row["bindings"].values():
+            require(binding["combo"] not in other, "Shortcut collision")
+
+    async def bind(self, row, key, combo, command):
         current = self.workers.get(row["manifest"]["id"])
         active = current and current.row is row
-        old = row["bindings"].copy()
-        if active:
+        if not active:
+            self._check_binding(row, key, combo)
+            row["bindings"][key] = dict(combo=combo, command=command)
+            return
+        async with self.tx_lock:
+            current = self.workers.get(row["manifest"]["id"])
+            require(
+                current
+                and current.row is row
+                and current.active
+                and self.find(row["manifest"]["id"]) is row,
+                "stale",
+            )
+            self._check_binding(row, key, combo)
             require(not self.journal.exists(), "Shortcut cleanup pending")
-            atomic_json(self.journal, {"recover": self.rows})
-        row["bindings"][key] = dict(combo=combo, command=command)
-        if active:
+            old = row["bindings"].copy()
+            atomic_json(self.journal, {"owner": row["manifest"]["id"], "bindings": old})
+            row["bindings"][key] = dict(combo=combo, command=command)
             try:
                 self.save()
-                self.sync()
+                await self.sync()
+            except asyncio.CancelledError:
+                row["bindings"] = old
+                self.save()
+                atomic_json(self.journal, {"retry": True})
+                self._schedule_reconcile()
+                raise
             except Exception:
                 row["bindings"] = old
                 self.save()
                 atomic_json(self.journal, {"retry": True})
-                self.reconcile()
+                await self.reconcile()
                 raise
-            self.journal.unlink()
+            self.journal.unlink(missing_ok=True)
+            self.snapshot()
 
     async def prepare(self, row, validate_disabled=False):
         row.update(error="", models={}, bindings={}, session=uuid.uuid4().hex)
@@ -163,42 +286,64 @@ class Host:
         owner = row["manifest"]["id"]
         self.stop(owner)
         if worker:
+            worker.active = True
             self.workers[owner] = worker
             worker.task = asyncio.create_task(worker.run())
 
     def failed(self, worker, reason):
         row = worker.row
+        owner = row["manifest"]["id"]
+        if self.workers.get(owner) is not worker:
+            return
         had_bindings = bool(row["bindings"])
-        self.stop(row["manifest"]["id"])
+        attached = self.find(owner) is row
+        self.stop(owner)
         row.update(error=reason or "Worker failed", bindings={}, models={})
-        self.save()
-        self.snapshot()
-        if had_bindings:
-            atomic_json(self.journal, {"recover": self.rows})
-            self.reconcile()
+        if not self.tx_lock.locked():
+            if not attached:
+                return
+            self.save()
+            self.snapshot()
+            if had_bindings:
+                atomic_json(self.journal, {"retry": True})
+                self._schedule_reconcile()
+        else:
+            if attached:
+                self.snapshot()
+            self._schedule_failed_commit(row, had_bindings)
 
-    def sync(self):
-        result = subprocess.run(
-            [str(BASE / "sync-shortcuts"), "--required"],
-            capture_output=True,
-            text=True,
-            timeout=8,
+    async def sync(self):
+        proc = await asyncio.create_subprocess_exec(
+            str(BASE / "sync-shortcuts"),
+            "--required",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
-        require(
-            result.returncode == 0,
-            result.stderr.strip()[-500:] or "Shortcut adapter failed",
-        )
-
-    def reconcile(self):
         try:
-            self.sync()
+            _, stderr = await asyncio.wait_for(proc.communicate(), 8)
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
+        require(
+            proc.returncode == 0,
+            stderr.decode(errors="replace").strip()[-500:] or "Shortcut adapter failed",
+        )
+
+    async def reconcile(self):
+        error = ""
+        try:
+            await self.sync()
             self.clean()
             self.journal.unlink(missing_ok=True)
             self.recovery_error = ""
         except Exception as exc:
+            error = str(exc) or "Shortcut adapter failed"
             atomic_json(self.journal, {"retry": True})
-            self.recovery_error = "Pending plugin cleanup: " + str(exc)
+            self.recovery_error = "Pending plugin cleanup: " + error
         self.snapshot()
+        return error
 
     def stage_package(self, m):
         self.stage = None
@@ -265,49 +410,90 @@ class Host:
         require(row or len(self.rows) < 64, "Maximum of 64 installed plugins")
         self.emit(status="Starting plugin")
         original = copy.deepcopy(row["storage"]) if row else {}
+        original_rev = self.storage_rev(row)
         worker = await self.prepare(candidate, validate_disabled=True)
-        if row and original != row["storage"]:
-            if worker:
-                worker.stop()
-            raise ValueError(
-                "Private storage changed during update. Retry installation."
-            )
-        self.emit(status="Registering contributions")
-        before = self.rows[:]
-        if row:
-            self.rows[self.rows.index(row)] = candidate
-        else:
-            self.rows.append(candidate)
-        needs_sync = bool(candidate["bindings"] or row and row["bindings"])
-        try:
-            if needs_sync:
-                atomic_json(self.journal, {"recover": before})
-            self.save()
-            if needs_sync:
-                self.sync()
-            self.journal.unlink(missing_ok=True)
-        except Exception:
-            self.rows = before
-            self.save()
-            if worker:
-                worker.stop()
-            if needs_sync:
-                atomic_json(self.journal, {"retry": True})
-                self.sync()
+        async with self.tx_lock:
+            if row:
+                current_row = self.find(owner)
+                if (
+                    current_row is not row
+                    or original != row["storage"]
+                    or original_rev != self.storage_rev(row)
+                ):
+                    if worker:
+                        worker.stop()
+                    raise ValueError(
+                        "Private storage changed during update. Retry installation."
+                    )
+            if self.journal.exists():
+                await self.reconcile()
+                if self.recovery_error:
+                    if worker:
+                        worker.stop()
+                    raise ValueError(self.recovery_error)
+                if row:
+                    current_row = self.find(owner)
+                    if (
+                        current_row is not row
+                        or original != row["storage"]
+                        or original_rev != self.storage_rev(row)
+                    ):
+                        if worker:
+                            worker.stop()
+                        raise ValueError(
+                            "Private storage changed during update. Retry installation."
+                        )
+            try:
+                self._check_row_bindings(candidate)
+            except Exception:
+                if worker:
+                    worker.stop()
+                raise
+            self.emit(status="Registering contributions")
+            before = self.rows[:]
+            if row:
+                self.rows[self.rows.index(row)] = candidate
+            else:
+                self.rows.append(candidate)
+            needs_sync = bool(candidate["bindings"] or row and row["bindings"])
+            try:
+                if needs_sync:
+                    atomic_json(self.journal, {"owner": owner, "row": row})
+                self.save()
+                if needs_sync:
+                    await self.sync()
                 self.journal.unlink(missing_ok=True)
-            raise
-        self.attach(candidate, worker)
-        self.stage = None
-        self.emit(review=None)
-        self.clean()
+            except BaseException as exc:
+                self.rows = before
+                self.save()
+                if worker:
+                    worker.stop()
+                if needs_sync:
+                    atomic_json(self.journal, {"retry": True})
+                    if isinstance(exc, Exception):
+                        await self.sync()
+                        self.journal.unlink(missing_ok=True)
+                raise
+            self.clear_storage_rev(row)
+            self.attach(candidate, worker)
+            self.stage = None
+            self.emit(review=None)
+            self.clean()
 
     async def dispatch(self, m):
         op = m["op"]
         if op == "retry":
-            self.reconcile()
+            async with self.tx_lock:
+                await self.reconcile()
             return
         owner = m.get("owner")
         row = self.find(owner)
+        if op in ("toggle", "restart", "approval", "setting", "move", "remove"):
+            require(row, "Plugin no longer installed")
+            require(
+                "session" not in m or row.get("session") == m["session"],
+                "Stale plugin session",
+            )
         revoking = op == "remove" or (op == "toggle" and row and row["enabled"])
         revoking_approval = op == "approval" and m.get("enabled") is False
         if self.journal.exists() and not (revoking or revoking_approval) and op not in (
@@ -317,7 +503,9 @@ class Host:
             "stage",
             "cancel",
         ):
-            self.reconcile()
+            async with self.tx_lock:
+                if self.journal.exists():
+                    await self.reconcile()
             require(not self.recovery_error, self.recovery_error)
         if op == "stage":
             self.stage_package(m)
@@ -340,90 +528,147 @@ class Host:
         elif op == "install":
             await self.install(m)
         elif op in ("toggle", "restart", "approval", "setting", "move", "remove"):
-            require(row, "Plugin no longer installed")
-            before = self.rows[:]
-            needs_sync = False
-            if op == "remove":
-                needs_sync = bool(row["bindings"]) or self.journal.exists()
-                atomic_json(
-                    self.journal, {"recover": [r for r in self.rows if r is not row]}
-                )
-                self.stop(owner)
-                self.rows.remove(row)
-            elif op in ("toggle", "restart"):
+            if op in ("toggle", "restart"):
                 candidate = copy.deepcopy(row)
                 storage_before = copy.deepcopy(row["storage"])
+                storage_rev_before = self.storage_rev(row)
                 candidate["enabled"] = not row["enabled"] if op == "toggle" else True
                 worker = await self.prepare(candidate)
-                if row["storage"] != storage_before:
-                    if worker:
-                        worker.stop()
-                    raise ValueError("Private storage changed. Retry restart.")
-                needs_sync = bool(row["bindings"] or candidate["bindings"]) or self.journal.exists()
-                if needs_sync:
-                    target = [candidate if r is row else r for r in self.rows] if revoking else before
-                    atomic_json(self.journal, {"recover": target})
-                self.rows[self.rows.index(row)] = candidate
-            elif op == "approval":
-                row["approval"] = m["enabled"] is True
-                row["approvalEpoch"] = uuid.uuid4().hex
-            elif op == "setting":
-                require(
-                    not isinstance(m["value"], str) or len(m["value"]) <= 4096,
-                    "Setting exceeds 4096 characters",
-                )
-                key = m["key"]
-                require(
-                    key in row["values"]
-                    and type(m["value"]) is type(row["values"][key]),
-                    "Invalid setting",
-                )
-                row["values"][key] = m["value"]
-                self.enqueue(
-                    owner, dict(event="settings.changed", data={key: m["value"]})
-                )
             else:
-                index = self.rows.index(row)
-                self.rows.pop(index)
-                self.rows.insert(
-                    max(0, min(len(self.rows), index + int(m["delta"]))), row
+                candidate = worker = storage_before = storage_rev_before = None
+            async with self.tx_lock:
+                row = self.find(owner)
+                require(row, "Plugin no longer installed")
+                require(
+                    "session" not in m or row.get("session") == m["session"],
+                    "Stale plugin session",
                 )
-            self.save()
-            if op in ("remove", "toggle", "restart"):
-                if revoking:
-                    self.stop(owner)
-                    self.clean()
-                    atomic_json(self.journal, {"retry": True})
-                    self.snapshot()
-                try:
-                    if needs_sync:
-                        self.sync()
-                except Exception:
-                    if not revoking:
+                if op in ("toggle", "restart"):
+                    if not revoking and (
+                        row["storage"] != storage_before
+                        or self.storage_rev(row) != storage_rev_before
+                    ):
                         if worker:
                             worker.stop()
-                        self.rows = before
-                        self.save()
+                        raise ValueError("Private storage changed. Retry restart.")
+                    if not revoking and self.journal.exists():
+                        await self.reconcile()
+                        if self.recovery_error:
+                            if worker:
+                                worker.stop()
+                            raise ValueError(self.recovery_error)
+                        row = self.find(owner)
+                        if (
+                            not row
+                            or ("session" in m and row.get("session") != m["session"])
+                            or row["storage"] != storage_before
+                            or self.storage_rev(row) != storage_rev_before
+                        ):
+                            if worker:
+                                worker.stop()
+                            if not row:
+                                raise ValueError("Plugin no longer installed")
+                            if "session" in m and row.get("session") != m["session"]:
+                                raise ValueError("Stale plugin session")
+                            raise ValueError("Private storage changed. Retry restart.")
+                    if revoking:
+                        candidate["storage"] = copy.deepcopy(row["storage"])
+                    try:
+                        self._check_row_bindings(candidate)
+                    except Exception:
+                        if worker:
+                            worker.stop()
+                        raise
+                before = self.rows[:]
+                needs_sync = False
+                if op == "remove":
+                    needs_sync = bool(row["bindings"]) or self.journal.exists()
+                    atomic_json(
+                        self.journal, {"owner": owner, "row": None}
+                    )
+                    self.stop(owner)
+                    self.clear_storage_rev(row)
+                    self.rows.remove(row)
+                elif op in ("toggle", "restart"):
+                    needs_sync = (
+                        bool(row["bindings"] or candidate["bindings"])
+                        or self.journal.exists()
+                    )
+                    if needs_sync:
+                        atomic_json(self.journal, {"owner": owner, "row": candidate if revoking else row})
+                    self.rows[self.rows.index(row)] = candidate
+                elif op == "approval":
+                    row["approval"] = m["enabled"] is True
+                    row["approvalEpoch"] = uuid.uuid4().hex
+                elif op == "setting":
+                    require(
+                        not isinstance(m["value"], str) or len(m["value"]) <= 4096,
+                        "Setting exceeds 4096 characters",
+                    )
+                    key = m["key"]
+                    require(
+                        key in row["values"]
+                        and type(m["value"]) is type(row["values"][key]),
+                        "Invalid setting",
+                    )
+                    row["values"][key] = m["value"]
+                    self.enqueue(
+                        owner, dict(event="settings.changed", data={key: m["value"]})
+                    )
+                else:
+                    index = self.rows.index(row)
+                    self.rows.pop(index)
+                    self.rows.insert(
+                        max(0, min(len(self.rows), index + int(m["delta"]))), row
+                    )
+                self.save()
+                if op in ("remove", "toggle", "restart"):
+                    if revoking:
+                        self.stop(owner)
+                        self.clean()
                         atomic_json(self.journal, {"retry": True})
-                        self.sync()
-                    raise
-                if op != "remove":
-                    self.attach(candidate, worker)
-                self.clean()
-                self.recovery_error = ""
-                self.journal.unlink(missing_ok=True)
+                        self.snapshot()
+                    try:
+                        if needs_sync:
+                            await self.sync()
+                    except BaseException as exc:
+                        if not revoking:
+                            if worker:
+                                worker.stop()
+                            self.rows = before
+                            self.save()
+                            atomic_json(self.journal, {"retry": True})
+                            if isinstance(exc, Exception):
+                                await self.sync()
+                                self.journal.unlink(missing_ok=True)
+                        raise
+                    if op != "remove":
+                        self.clear_storage_rev(row)
+                        self.attach(candidate, worker)
+                    self.clean()
+                    self.recovery_error = ""
+                    self.journal.unlink(missing_ok=True)
         elif op == "event":
             for owner in list(self.workers):
+                worker = self.workers.get(owner)
                 if (
-                    "sessions" not in m
-                    or self.workers[owner].row["session"] in m["sessions"]
+                    worker
+                    and self.is_active_row(worker)
+                    and (
+                        "sessions" not in m
+                        or worker.row["session"] in m["sessions"]
+                    )
                 ):
                     self.enqueue(owner, dict(event=m["name"], data=m["data"]))
             return
         elif op == "command":
+            worker = self.workers.get(owner)
             require(
-                owner in self.workers
-                and ("session" not in m or row["session"] == m["session"]),
+                worker
+                and row
+                and self.is_active_row(worker)
+                and worker.row is row
+                and ("session" not in m or row.get("session") == m["session"]),
                 "stale",
             )
             require(
@@ -523,7 +768,7 @@ class Host:
             )
 
     def report_error(self, message, error):
-        if self.journal.exists():
+        if self.journal.exists() and not self.tx_lock.locked():
             self.recovery_error = "Pending plugin cleanup: " + str(error)
             self.snapshot()
         detail = str(error) or type(error).__name__
@@ -532,13 +777,67 @@ class Host:
             acknowledged=message.get("ticket"),
         )
 
-    async def run(self):
+    async def isolate_startup_bindings(self, prepared, initial_error):
+        bound = [(row, row["bindings"]) for row in self.rows if row["bindings"]]
+        if not bound:
+            return
+        if len(bound) == 1:
+            row, _ = bound[0]
+            worker = prepared.pop(row["manifest"]["id"], None)
+            if worker:
+                worker.stop()
+            row.update(error=initial_error, bindings={}, models={})
+            self.save()
+            await self.reconcile()
+            return
+        for row, _ in bound:
+            row["bindings"] = {}
+        empty_checked = False
+        any_succeeded = False
+        for index, (row, bindings) in enumerate(bound):
+            row["bindings"] = bindings
+            self.save()
+            try:
+                await self.sync()
+                any_succeeded = True
+            except Exception as exc:
+                reason = str(exc) or "Shortcut adapter failed"
+                row["bindings"] = {}
+                if not any_succeeded and not empty_checked:
+                    empty_checked = True
+                    self.save()
+                    try:
+                        await self.sync()
+                    except Exception as empty_exc:
+                        fallback = str(empty_exc) or reason
+                        for failing_row, _ in bound[index:]:
+                            worker = prepared.pop(failing_row["manifest"]["id"], None)
+                            if worker:
+                                worker.stop()
+                            failing_row.update(error=fallback, bindings={}, models={})
+                        break
+                worker = prepared.pop(row["manifest"]["id"], None)
+                if worker:
+                    worker.stop()
+                row.update(error=reason, bindings={}, models={})
+        self.save()
+        await self.reconcile()
+
+    async def startup(self):
         self.clean()
         had_bindings = any(r["bindings"] for r in self.rows)
         for row in self.rows:
+            if not row["error"]:
+                row["bindings"] = {}
+        prepared = {}
+        for row in self.rows:
             try:
-                if not row["error"]:
-                    self.attach(row, await self.prepare(row))
+                if row["error"]:
+                    row["session"] = uuid.uuid4().hex
+                else:
+                    worker = await self.prepare(row)
+                    if worker:
+                        prepared[row["manifest"]["id"]] = worker
             except Exception as exc:
                 row.update(error=str(exc) or "Startup timeout", bindings={}, models={})
         self.save()
@@ -547,19 +846,18 @@ class Host:
             or had_bindings
             or any(r["bindings"] for r in self.rows)
         ):
-            self.reconcile()
-            if self.recovery_error:
-                for row in self.rows:
-                    if row["bindings"]:
-                        self.stop(row["manifest"]["id"])
-                        row.update(error=self.recovery_error, bindings={}, models={})
-                self.save()
-                self.reconcile()
+            error = await self.reconcile()
+            if error:
+                await self.isolate_startup_bindings(prepared, error)
+        for row in self.rows:
+            worker = prepared.pop(row["manifest"]["id"], None)
+            if worker:
+                self.attach(row, worker)
+        for worker in prepared.values():
+            worker.stop()
         self.snapshot()
-        stream = asyncio.StreamReader(limit=1024 * 1024)
-        await asyncio.get_running_loop().connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(stream), sys.stdin
-        )
+
+    async def serve(self, stream):
         controls = asyncio.Queue(64)
 
         async def process_controls():
@@ -572,10 +870,15 @@ class Host:
 
         controller = asyncio.create_task(process_controls())
         try:
-            while line := await stream.readline():
+            while True:
                 msg = {}
                 try:
+                    line = await read_frame(stream)
+                    if not line:
+                        break
                     msg = json.loads(line)
+                    if not isinstance(msg, dict):
+                        raise ValueError("Invalid request")
                     if msg["op"] == "reply":
                         worker = self.workers.get(msg["owner"])
                         if worker and worker.row["session"] == msg["generation"]:
@@ -591,10 +894,22 @@ class Host:
                     else:
                         controls.put_nowait(msg)
                 except Exception as exc:
-                    self.report_error(msg, exc)
+                    self.report_error(msg if isinstance(msg, dict) else {}, exc)
         finally:
             controller.cancel()
             await asyncio.gather(controller, return_exceptions=True)
+            for task in list(self.background_tasks):
+                task.cancel()
+            if self.background_tasks:
+                await asyncio.gather(*self.background_tasks, return_exceptions=True)
+
+    async def run(self):
+        await self.startup()
+        stream = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
+        await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(stream), sys.stdin
+        )
+        await self.serve(stream)
         for owner in list(self.workers):
             self.stop(owner)
 

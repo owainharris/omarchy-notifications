@@ -16,13 +16,25 @@ local handlers, subs = {}, {}
 events = {on=function(name, fn)
   assert(({["notification.created"]=true,["notification.updated"]=true,["settings.changed"]=true})[name] and type(fn)=="function")
   local slot={fn=fn}
-  subs[name]=subs[name] or {}
   assert(call("events.subscribe", name, true))
+  subs[name]=subs[name] or {}
   table.insert(subs[name],slot)
   return {dispose=function()
+    if not slot.fn then return end
     slot.fn=nil
-    for _, other in ipairs(subs[name]) do if other.fn then return end end
-    assert(call("events.subscribe", name, false))
+    local list=subs[name]
+    if list then
+      for i=#list,1,-1 do
+        if list[i]==slot then
+          table.remove(list,i)
+          break
+        end
+      end
+      if #list==0 then
+        subs[name]=nil
+        assert(call("events.subscribe", name, false))
+      end
+    end
   end}
 end}
 commands = {handle=function(id,fn) assert(type(fn)=="function"); assert(call("commands.handle", id)); handlers[id]=fn end}
@@ -40,6 +52,16 @@ send({ready=true})
 while true do
   local msg=read()
   if msg.command then assert(handlers[msg.command],"Unhandled command")(msg.data)
-  else for _,slot in ipairs(subs[msg.event] or {}) do if slot.fn then slot.fn(json.decode(json.encode(msg.data))) end end end
+  else
+    local list=subs[msg.event]
+    if list then
+      local snapshot={}
+      for i=1,#list do snapshot[i]=list[i] end
+      for i=1,#snapshot do
+        local slot=snapshot[i]
+        if slot.fn then slot.fn(json.decode(json.encode(msg.data))) end
+      end
+    end
+  end
   send({done=msg.id})
 end
