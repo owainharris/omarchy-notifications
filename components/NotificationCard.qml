@@ -1163,12 +1163,18 @@ FocusScope {
         }
       }
 
-      // Quick actions: always shown, on one row. When labels would not fit,
-      // buttons drop to their glyph one at a time: Close first, Send to AI last.
+      // Quick actions: on hover or keyboard focus, on one row. When labels would
+      // not fit, buttons drop to their glyph one at a time: Close first, Send to
+      // AI last. The row folds away at rest.
       Item {
         id: quickRow
         width: parent.width
-        height: Style.space(28)
+        height: root.hot ? Style.space(28) : 0
+        opacity: root.hot ? 1 : 0
+        visible: height > 0
+        clip: true
+        Behavior on height { NumberAnimation { duration: root.motion(150); easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: root.motion(150); easing.type: Easing.OutCubic } }
         readonly property real gap: Style.space(4)
         readonly property real pad: Style.space(14)
         readonly property var collapseOrder: [qClose, qHide, qMute, qSnooze, qCopy, qAi].filter(function(b) { return b.wanted })
@@ -1187,7 +1193,7 @@ FocusScope {
 
         Row {
           anchors.left: parent.left
-          anchors.verticalCenter: parent.verticalCenter
+          anchors.top: parent.top
           spacing: quickRow.gap
           V3Btn {
             id: qAi
@@ -1244,7 +1250,7 @@ FocusScope {
           id: qClose
           readonly property bool wanted: true
           anchors.right: parent.right
-          anchors.verticalCenter: parent.verticalCenter
+          anchors.top: parent.top
           hpad: quickRow.pad
           iconOnly: quickRow.glyphOnly(qClose)
           glyph: "\u{f0156}"
