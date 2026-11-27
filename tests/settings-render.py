@@ -217,6 +217,37 @@ ShellRoot {
       }
       case 75:
         root.report.apps.afterRemove = sw.yourApps.filter(function(a) { return a.appKey === "my backup script" }).length
+        // Appearance: upload an icon through bin/bar-icon-import.
+        sw.navigateTo("appearance")
+        svc.importBarIcon(GOOD_ICON)
+        root.stage = 76
+        return
+      case 76: {
+        if (svc.barIconImporting) return
+        var mark = root.find(sw.contentItem, function(i) { return i.objectName === "brandMark" })
+        root.report.icon = { barIcon: svc.design.barIcon, path: svc.design.customIcon, error: svc.barIconError,
+                             mark: mark ? String(mark.source) : "" }
+        root.shot("v4-icon")
+        sw.scrollToItem(root.find(sw.contentItem, function(i) { return i.objectName === "customIconRow" }))
+        root.stage = 761
+        return
+      }
+      case 761:
+        root.shot("v4-icon-row")
+        // A JPEG renamed .svg is refused and the upload stays.
+        svc.importBarIcon(BAD_ICON)
+        root.stage = 77
+        return
+      case 77: {
+        if (svc.barIconImporting) return
+        root.report.icon.badError = svc.barIconError
+        root.report.icon.afterBad = svc.design.customIcon
+        root.find(sw.contentItem, function(i) { return i.objectName === "customIconRemove" }).clicked()
+        root.stage = 78
+        return
+      }
+      case 78:
+        root.report.icon.afterRemove = { barIcon: svc.design.barIcon, path: svc.design.customIcon }
         root.stage = 8
         root.ticks = 0
         return
@@ -253,7 +284,12 @@ def main():
 
         result = tmp / "result.json"
         shell = tmp / "shell.qml"
-        shell.write_text(SHELL.replace("OUT + ", json.dumps(str(out)) + " + ").replace("RESULT", json.dumps(str(result))))
+        good = tmp / "my-icon.svg"
+        good.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#7aa2f7" stroke-width="2.5"/><circle cx="12" cy="12" r="3" fill="#7aa2f7"/></svg>')
+        bad = tmp / "photo.svg"
+        bad.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + b"\x00" * 64)
+        shell.write_text(SHELL.replace("OUT + ", json.dumps(str(out)) + " + ").replace("RESULT", json.dumps(str(result)))
+                         .replace("GOOD_ICON", json.dumps(str(good))).replace("BAD_ICON", json.dumps(str(bad))))
 
         env = os.environ.copy()
         env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
@@ -295,9 +331,16 @@ def main():
         assert a["ctorAdded"] == "" and a["ctorListed"] == 1, f"an app named constructor must get a row: {a}"
         assert "Installed apps" in a["installedDup"], f"an installed app's name must be refused: {a}"
         assert a["noMatch"] == 0 and a["afterRemove"] == 0, a
+        ic = report["icon"]
+        assert ic["barIcon"] == "custom" and ic["error"] == "", ic
+        assert ic["path"].startswith(str(tmp / "state")) and "/bar-icon-" in ic["path"], ic
+        assert ic["mark"] == "file://" + ic["path"], f"the Settings mark must show the uploaded icon: {ic}"
+        assert "PNG or SVG" in ic["badError"] and ic["afterBad"] == ic["path"], ic
+        assert ic["afterRemove"] == {"barIcon": "bell", "path": ""}, ic
+        assert not os.path.exists(ic["path"]), "Remove must delete the uploaded file"
         assert not problems, "QML warnings:\n" + "\n".join(problems)
 
-        print(json.dumps({"apps": report["apps"], "search": s, "afterEnter": report["afterEnter"], "collapsed": report["collapsed"],
+        print(json.dumps({"icon": report["icon"], "apps": report["apps"], "search": s, "afterEnter": report["afterEnter"], "collapsed": report["collapsed"],
                           "afterNavigate": report["afterNavigate"], "shots": report["shots"]}, indent=1))
         print("settings-render: OK")
 
