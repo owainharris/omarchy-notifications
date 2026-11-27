@@ -756,3 +756,43 @@ test("primaryDisplayName keeps banners on the built-in panel, not the focused mo
   assert.equal(Policy.primaryDisplayName([{ name: "HDMI-A-1" }, { name: "DP-2" }]), "HDMI-A-1")
   assert.equal(Policy.primaryDisplayName([]), "")
 })
+
+test("listInstalledApps reads the launcher's apps by desktop id, sorted by name", () => {
+  const apps = Policy.listInstalledApps([
+    { id: "org.gnome.Nautilus", name: "Files" },
+    { id: "com.t3tools.T3Code", name: "T3 Code" },
+    { id: "hidden-helper", name: "Helper", noDisplay: true },
+    { id: "com.t3tools.T3Code.desktop", name: "T3 Code duplicate" },
+    { id: "no-name", name: "" },
+    { id: "alacritty", name: "Alacritty" },
+  ])
+  assert.deepEqual(Array.from(apps, a => a.appKey), ["alacritty", "org.gnome.nautilus", "com.t3tools.t3code"])
+  assert.deepEqual(Array.from(apps, a => a.appName), ["Alacritty", "Files", "T3 Code"])
+  // A notification's desktop-entry hint lands on the same key as its launcher entry.
+  assert.equal(Policy.normalizeAppKey("com.t3tools.T3Code", "T3 Code Nightly"), apps[2].appKey)
+})
+
+test("listInstalledApps leaves out what Omarchy's launcher hides", () => {
+  const hides = Policy.parseHiddenDesktopIds("avahi-discover\nbssh.desktop\n\n", false)
+  const scan = Policy.parseHiddenDesktopIds("hidden\tbvnc\ndock-click\tnew\talacritty\n", true)
+  assert.deepEqual(Object.keys(scan), ["bvnc"])
+  const apps = Policy.listInstalledApps([
+    { id: "avahi-discover", name: "Avahi Zeroconf Browser" },
+    { id: "bssh", name: "Avahi SSH Server Browser" },
+    { id: "bvnc", name: "Avahi VNC Server Browser" },
+    { id: "alacritty", name: "Alacritty" },
+  ], [hides, scan])
+  assert.deepEqual(Array.from(apps, a => a.appName), ["Alacritty"])
+})
+
+test("an app added by name keeps its custom flag through normalization", () => {
+  const p = Policy.normalizePolicy({ apps: {
+    "my backup script": { label: "My backup script", custom: true },
+    "slack": { label: "Slack", custom: "yes" },
+  } })
+  assert.equal(p.apps["my backup script"].custom, true)
+  assert.equal(p.apps["slack"].custom, undefined)
+  // Launcher ids that collide with Object.prototype names are ordinary apps.
+  const apps = Policy.listInstalledApps([{ id: "constructor", name: "Constructor" }], [Policy.parseHiddenDesktopIds("", false)])
+  assert.deepEqual(Array.from(apps, a => a.appKey), ["constructor"])
+})
