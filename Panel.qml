@@ -363,9 +363,6 @@ Panel {
     background: root.bar && root.bar.background && root.bar.background.a >= 0.5 ? String(root.bar.background) : "",
     accent: String(root.svc ? root.svc.accentInk : Commons.Color.accent)
   })
-  // Icon family picked under Settings › Appearance (policy.design.barIcon); the
-  // binding follows the policy, so a new pick redraws the bar at once.
-  readonly property string barIconFamily: Brand.iconFamily(root.svc && root.svc.design ? root.svc.design.barIcon : "")
   readonly property bool showCount: root.badge === "Count" && root.unread > 0 && !root.muted
   readonly property int barIconPx: Math.max(16, Style.bar.iconCanvas + 4)
 
@@ -407,9 +404,22 @@ Panel {
         sourceSize.height: height
         smooth: true
         opacity: root.barIconState === "muted" ? 0.62 : 1
-        source: Brand.iconDataUrl(root.barIconState, root.barIconColors, root.barIconFamily)
+        // The uploaded icon when "Custom" is picked, else the chosen family.
+        source: Brand.barIconSource(root.barIconState, root.barIconColors, root.svc ? root.svc.design : null)
         Accessible.role: Accessible.Graphic
         Accessible.name: bellBtn.tooltipText
+        // An uploaded icon can't show unread or a waiting prompt itself, so
+        // it gets the accent dot the drawn icons carry.
+        Rectangle {
+          readonly property bool custom: !!(root.svc && root.svc.design && root.svc.design.barIcon === "custom")
+          visible: custom && (root.barIconState === "unread" || root.barIconState === "ask")
+          width: Math.max(5, Math.round(barIcon.width * 0.32))
+          height: width
+          radius: width / 2
+          anchors.right: parent.right
+          anchors.top: parent.top
+          color: root.barIconColors.accent
+        }
       }
       Text {
         visible: root.showCount

@@ -10,6 +10,7 @@ import qs.Ui
 
 import "lib/ActionsEngine.js" as Actions
 import "lib/Policy.js" as Policy
+import "lib/Brand.js" as Brand
 import "file:///usr/share/omarchy/shell/plugins/notifications/Security.js" as Security
 import "lib/Store.js" as Store
 import "components"
@@ -1344,7 +1345,52 @@ Item {
     savePolicy()
   }
   // Reset keeps the bar icon and drawer layout: they are placement choices, not part of the drawer theme.
-  function resetDesign() { put("design", Policy.normalizeDesign({ barIcon: design.barIcon, drawerLayout: design.drawerLayout })) }
+  // ------------------------------------------------------------- Custom bar icon
+  // bin/bar-icon-import checks the file (PNG or SVG, size, shape, safe SVG)
+  // and copies it into the state folder; nothing changes unless it passes.
+  property bool barIconImporting: false
+  property string barIconError: ""
+
+  // Choose an icon with the desktop's file picker, or use `path` when given.
+  function importBarIcon(path) {
+    if (barIconImport.running) return
+    barIconError = ""
+    barIconImporting = true
+    barIconImport.command = [
+      decodeURIComponent(Qt.resolvedUrl("bin/bar-icon-import").toString().replace(/^file:\/\//, "")),
+      "--dest", stateDir, path ? String(path) : "--pick"
+    ]
+    barIconImport.running = true
+  }
+
+  function finishBarIconImport(output) {
+    barIconImporting = false
+    var lines = String(output || "").trim().split("\n")
+    var res = null
+    try { res = JSON.parse(lines[lines.length - 1]) } catch (e) { res = null }
+    if (!res) { barIconError = "The icon couldn't be imported"; return }
+    if (res.cancelled) return
+    if (res.error) { barIconError = String(res.error); return }
+    if (res.path) put("design", { barIcon: "custom", customIcon: String(res.path) })
+  }
+
+  // Back to the drawn Bell, and the uploaded file is deleted.
+  function removeCustomBarIcon() {
+    var path = design.customIcon
+    barIconError = ""
+    put("design", { barIcon: "bell", customIcon: "" })
+    if (Brand.isCustomIconPath(path)) Quickshell.execDetached(["rm", "-f", "--", path])
+  }
+
+  Process {
+    id: barIconImport
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: service.finishBarIconImport(text)
+    }
+  }
+
+  function resetDesign() { put("design", Policy.normalizeDesign({ barIcon: design.barIcon, customIcon: design.customIcon, drawerLayout: design.drawerLayout })) }
   readonly property var design: policy.design
   readonly property var densityMetrics: Policy.densityMetrics(design.density)
 

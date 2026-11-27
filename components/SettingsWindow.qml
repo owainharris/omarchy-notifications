@@ -1688,6 +1688,7 @@ FloatingWindow {
     property string subtitle: ""
     property bool topRule: true
     property bool dimmed: false
+    property bool alert: false        // subtitle is an error
     readonly property string searchText: title + " " + subtitle
     // Narrow window: when the control would leave the text under ~220px, the
     // control drops below the text instead of squeezing it to a few letters.
@@ -1725,7 +1726,7 @@ FloatingWindow {
         width: parent.width
         textFormat: Text.PlainText
         text: fr.subtitle
-        color: fr.dimmed ? win.disabledInk : win.muted
+        color: fr.alert ? win.danger : fr.dimmed ? win.disabledInk : win.muted
         font.family: win.uiFont
         font.pixelSize: Style.font.body
         wrapMode: Text.WordWrap
@@ -1741,6 +1742,28 @@ FloatingWindow {
       implicitHeight: childrenRect.height
       width: implicitWidth
       height: implicitHeight
+    }
+  }
+
+  // The bar icon as the bar draws it: the chosen family, or the uploaded image
+  // with an accent dot for unread and prompt, dimmed when muted.
+  component BarIconImage: Image {
+    id: bii
+    property string iconState: "normal"
+    readonly property bool custom: win.d.barIcon === "custom"
+    smooth: true
+    sourceSize.width: width
+    sourceSize.height: height
+    opacity: iconState === "muted" ? 0.62 : 1
+    source: Brand.barIconSource(iconState, win.barPreviewColors, win.d)
+    Rectangle {
+      visible: bii.custom && (bii.iconState === "unread" || bii.iconState === "ask")
+      width: Math.max(4, Math.round(bii.width * 0.32))
+      height: width
+      radius: width / 2
+      anchors.right: parent.right
+      anchors.top: parent.top
+      color: win.barPreviewColors.accent
     }
   }
 
@@ -2333,20 +2356,12 @@ FloatingWindow {
           y: Style.space(14)
           height: Style.space(20)
           spacing: Style.space(8)
-          Rectangle {
+          // The WatchOut mark as the bar shows it: the picked icon, or the upload.
+          BarIconImage {
+            objectName: "brandMark"
             anchors.verticalCenter: parent.verticalCenter
             width: Style.space(20)
             height: width
-            radius: Style.space(6)
-            color: win.accent
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u{f009a}"
-              color: win.onAccent
-              font.family: win.iconFont
-              font.pixelSize: Style.font.bodySmall
-            }
           }
           Text {
             anchors.verticalCenter: parent.verticalCenter
@@ -3050,11 +3065,10 @@ FloatingWindow {
                     anchors.right: parent.right; anchors.rightMargin: Style.space(12)
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Style.space(4)
-                    Image {
+                    BarIconImage {
                       anchors.verticalCenter: parent.verticalCenter
                       width: Style.space(18); height: width
-                      sourceSize.width: width; sourceSize.height: height
-                      source: Brand.iconDataUrl(parent.bellBadge === "None" ? "normal" : "unread", win.barPreviewColors, win.barIconFamily)
+                      iconState: parent.bellBadge === "None" ? "normal" : "unread"
                     }
                     Text {
                       visible: parent.bellBadge === "Count"
@@ -5494,7 +5508,7 @@ FloatingWindow {
 
             Section {
               title: "Theme & bar icon"
-              keywords: "bar icon bell eye radar mark logo theme color mode omarchy dark light custom"
+              keywords: "bar icon bell eye radar mark logo theme color mode omarchy dark light custom upload own png svg"
               FlatRow {
                 title: "Color mode"
                 subtitle: "Follow the Omarchy theme live, or choose a fixed palette"
@@ -5509,10 +5523,42 @@ FloatingWindow {
                 title: "Bar icon"
                 subtitle: "The WatchOut mark on the Omarchy bar. Changes live."
                 SegControl {
-                  options: Brand.FAMILIES
-                  labels: Brand.FAMILIES.map(function(f) { return Brand.FAMILY_LABELS[f] })
-                  current: win.barIconFamily
+                  options: win.d.customIcon ? Brand.FAMILIES.concat(["custom"]) : Brand.FAMILIES
+                  labels: Brand.FAMILIES.map(function(f) { return Brand.FAMILY_LABELS[f] }).concat(win.d.customIcon ? ["Custom"] : [])
+                  current: win.d.barIcon === "custom" ? "custom" : win.barIconFamily
                   onPicked: function(v) { win.designField("barIcon", v) }
+                }
+              }
+              FlatRow {
+                objectName: "customIconRow"
+                title: "Your own icon"
+                alert: !!(win.service && win.service.barIconError)
+                subtitle: win.service && win.service.barIconError ? win.service.barIconError
+                  : win.d.barIcon === "custom" ? "On the bar now. Upload again to replace it."
+                  : win.d.customIcon ? "Pick Custom above to show it on the bar. Upload again to replace it."
+                  : "A square PNG (16–1024 px) or SVG, up to 256 KB"
+                Row {
+                  spacing: Style.space(8)
+                  BarIconImage {
+                    visible: !!win.d.customIcon
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(20)
+                    height: width
+                    source: win.d.customIcon ? "file://" + encodeURI(String(win.d.customIcon)) : ""
+                  }
+                  ActionBtn {
+                    objectName: "customIconRemove"
+                    visible: !!win.d.customIcon
+                    label: "Remove"
+                    ghost: true
+                    onClicked: if (win.service) win.service.removeCustomBarIcon()
+                  }
+                  ActionBtn {
+                    objectName: "customIconUpload"
+                    label: win.service && win.service.barIconImporting ? "Choosing…" : "Upload…"
+                    interactive: !(win.service && win.service.barIconImporting)
+                    onClicked: if (win.service) win.service.importBarIcon("")
+                  }
                 }
               }
               // Quiet inline 4-state preview strip (no bordered nested box)
@@ -5533,13 +5579,10 @@ FloatingWindow {
                     delegate: Row {
                       required property var modelData
                       spacing: Style.space(6)
-                      Image {
+                      BarIconImage {
                         anchors.verticalCenter: parent.verticalCenter
                         width: Style.space(16); height: width
-                        sourceSize.width: width; sourceSize.height: height
-                        smooth: true
-                        opacity: modelData.state === "muted" ? 0.62 : 1
-                        source: Brand.iconDataUrl(modelData.state, win.barPreviewColors, win.barIconFamily)
+                        iconState: modelData.state
                       }
                       Text {
                         anchors.verticalCenter: parent.verticalCenter

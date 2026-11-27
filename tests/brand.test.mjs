@@ -81,14 +81,29 @@ test('icon family names are normalised with bell as the default', () => {
   assert.equal(Policy.normalizePolicy({design: {barIcon: 'radar'}}).design.barIcon, 'radar')
 })
 
-test('the bar widget and settings draw the chosen family', () => {
+test('the bar widget and settings draw the chosen family or the uploaded icon', () => {
   const panel = read('Panel.qml')
-  assert.match(panel, /Brand\.iconFamily\(root\.svc && root\.svc\.design \? root\.svc\.design\.barIcon/)
-  assert.match(panel, /Brand\.iconDataUrl\(root\.barIconState, root\.barIconColors, root\.barIconFamily\)/)
+  assert.match(panel, /Brand\.barIconSource\(root\.barIconState, root\.barIconColors, root\.svc \? root\.svc\.design : null\)/)
   const settings = read('components/SettingsWindow.qml')
   assert.match(settings, /designField\("barIcon"/)
-  // Reset appearance keeps the icon (and drawer layout) the user picked.
-  assert.match(read('Service.qml'), /normalizeDesign\(\{ barIcon: design\.barIcon, drawerLayout: design\.drawerLayout \}\)/)
+  assert.match(settings, /source: Brand\.barIconSource\(iconState, win\.barPreviewColors, win\.d\)/)
+  // Reset appearance keeps the icon, the upload and drawer layout the user picked.
+  assert.match(read('Service.qml'), /normalizeDesign\(\{ barIcon: design\.barIcon, customIcon: design\.customIcon, drawerLayout: design\.drawerLayout \}\)/)
+})
+
+test('"custom" needs an uploaded icon in the state folder', () => {
+  const icon = '/home/me/.local/state/kudos-notifications/bar-icon-0123456789ab.svg'
+  assert.deepEqual([Policy.normalizeDesign({barIcon: 'custom'}).barIcon, Policy.normalizeDesign({barIcon: 'custom'}).customIcon], ['bell', ''])
+  const d = Policy.normalizeDesign({barIcon: 'custom', customIcon: icon})
+  assert.deepEqual([d.barIcon, d.customIcon], ['custom', icon])
+  // Only files bin/bar-icon-import names are accepted.
+  for (const bad of ['/etc/passwd', 'bar-icon-0123456789ab.svg', '/tmp/bar-icon-0123456789ab.gif', '/tmp/x/bar-icon-zz23456789ab.png'])
+    assert.equal(Policy.normalizeDesign({barIcon: 'custom', customIcon: bad}).barIcon, 'bell', bad)
+  // A family pick keeps the upload so Custom can be picked again.
+  assert.deepEqual([Policy.normalizeDesign({barIcon: 'eye', customIcon: icon}).barIcon, Policy.normalizeDesign({barIcon: 'eye', customIcon: icon}).customIcon], ['eye', icon])
+  assert.equal(Brand.barIconSource('unread', {}, d), 'file://' + icon)
+  assert.match(Brand.barIconSource('unread', {}, {barIcon: 'eye', customIcon: icon}), /^data:image\/svg\+xml/)
+  assert.ok(Brand.isCustomIconPath(icon) && !Brand.isCustomIconPath('/etc/passwd'))
 })
 
 test('icon state priority: muted, then prompts, then unread', () => {
