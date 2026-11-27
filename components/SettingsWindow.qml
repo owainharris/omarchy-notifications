@@ -512,7 +512,27 @@ FloatingWindow {
   readonly property var filteredInstalledRows: {
     var q = appFilter.trim().toLowerCase()
     if (!q) return installedRows
-    return installedRows.filter(function(a) { return a.appName.toLowerCase().indexOf(q) >= 0 || a.appKey.indexOf(q) >= 0 })
+    return installedRows.filter(function(a) {
+      return a.appName.toLowerCase().indexOf(q) >= 0
+        || a.appKey.indexOf(q) >= 0
+        || Policy.appGroupLabel(a.group).toLowerCase().indexOf(q) >= 0
+    })
+  }
+  readonly property var installedAppGroups: Policy.groupInstalledApps(filteredInstalledRows)
+
+  // Collapsed Installed apps categories live on the service so they survive closing the window.
+  property var localCollapsedAppGroups: []
+  readonly property bool serviceKeepsAppGroups: !!service && service.settingsCollapsedAppGroups !== undefined
+  readonly property var collapsedAppGroups: serviceKeepsAppGroups ? service.settingsCollapsedAppGroups : localCollapsedAppGroups
+
+  function isAppGroupCollapsed(groupId) { return collapsedAppGroups.indexOf(groupId) >= 0 }
+
+  function setAppGroupCollapsed(groupId, collapsed) {
+    if (isAppGroupCollapsed(groupId) === !!collapsed) return
+    var next = collapsedAppGroups.filter(function(g) { return g !== groupId })
+    if (collapsed) next.push(groupId)
+    if (serviceKeepsAppGroups) service.settingsCollapsedAppGroups = next
+    else localCollapsedAppGroups = next
   }
 
   property bool appAddOpen: false
@@ -3797,12 +3817,12 @@ FloatingWindow {
               }
             }
 
-            // Omarchy's Apps list, so an app can have rules before it notifies.
+            // Omarchy's Apps list, grouped by category so an app can have rules before it notifies.
             Section {
               title: "Installed apps"
               count: win.installedRows.length > 0 ? String(win.installedRows.length) : ""
               hint: "From Omarchy's Apps list. Set rules before an app sends anything"
-              keywords: "installed apps launcher omarchy desktop entries"
+              keywords: "installed apps launcher omarchy desktop entries web development office internet media utilities system games"
               headerActions: BoundInput {
                 width: Style.space(180)
                 placeholder: "Filter apps"
@@ -3815,12 +3835,130 @@ FloatingWindow {
                   : "Every installed app is already in your apps above."
               }
               Repeater {
-                model: win.filteredInstalledRows
-                delegate: AppRuleRow {
+                model: win.installedAppGroups
+                delegate: Column {
+                  id: appGrp
                   required property var modelData
-                  appKey: String(modelData.appKey || "")
-                  appName: String(modelData.appName || modelData.appKey || "")
-                  idleSubtitle: "No notifications yet"
+                  required property int index
+                  readonly property string groupId: String(modelData.id || "other")
+                  readonly property string groupLabel: String(modelData.label || "Other")
+                  readonly property var groupApps: modelData.apps || []
+                  readonly property bool forcedOpen: win.appFilter.trim().length > 0 || win.searching
+                  readonly property bool open: forcedOpen || !win.isAppGroupCollapsed(groupId)
+                  // Exposes group and member names to Section.matched without defining `title`,
+                  // so sidebar search still indexes individual AppRuleRow items inside.
+                  readonly property string searchText: {
+                    var parts = [groupLabel]
+                    for (var i = 0; i < groupApps.length; i++)
+                      parts.push(String(groupApps[i].appName || ""), String(groupApps[i].appKey || ""))
+                    return parts.join(" ")
+                  }
+                  width: parent.width
+                  visible: !win.searching || win.matchesSearch(searchText)
+
+                  Rectangle {
+                    visible: appGrp.y > 0
+                    width: parent.width
+                    height: 1
+                    color: win.hairline
+                  }
+
+                  Item {
+                    width: parent.width
+                    height: Style.space(42)
+
+                    Rectangle {
+                      id: appGrpHdr
+                      objectName: "appGroupHeader-" + appGrp.groupId
+                      anchors.left: parent.left
+                      anchors.leftMargin: -Style.space(8)
+                      anchors.right: parent.right
+                      anchors.rightMargin: -Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      height: Style.space(30)
+                      radius: Style.space(7)
+                      activeFocusOnTab: true
+                      color: appGrpArea.containsMouse ? win.navHoverBg : "transparent"
+                      border.width: appGrpHdr.activeFocus ? 2 : 0
+                      border.color: Util.alpha(win.accent, 0.65)
+                      Accessible.role: Accessible.Button
+                      Accessible.name: appGrp.groupLabel + ", " + appGrp.groupApps.length + (appGrp.open ? ", expanded" : ", collapsed")
+                      Keys.onReturnPressed: function(e) { e.accepted = true; win.setAppGroupCollapsed(appGrp.groupId, appGrp.open) }
+                      Keys.onSpacePressed: function(e) { e.accepted = true; win.setAppGroupCollapsed(appGrp.groupId, appGrp.open) }
+
+                      Row {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.space(8)
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Style.space(6)
+                        Text {
+                          anchors.verticalCenter: parent.verticalCenter
+                          textFormat: Text.PlainText
+                          text: appGrp.groupLabel
+                          color: appGrpArea.containsMouse ? win.ink : win.muted
+                          font.family: win.uiFont
+                          font.pixelSize: Style.font.bodySmall
+                          font.weight: Font.DemiBold
+                          Behavior on color { ColorAnimation { duration: win.motion(150) } }
+                        }
+                        Text {
+                          anchors.verticalCenter: parent.verticalCenter
+                          textFormat: Text.PlainText
+                          text: String(appGrp.groupApps.length)
+                          color: win.ink3
+                          font.family: win.monoFont
+                          font.pixelSize: Style.font.caption
+                          font.weight: Font.Medium
+                          font.features: ({ "tnum": 1 })
+                        }
+                        Text {
+                          anchors.verticalCenter: parent.verticalCenter
+                          textFormat: Text.PlainText
+                          text: "\u{f0140}"
+                          rotation: appGrp.open ? 0 : -90
+                          color: win.ink3
+                          font.family: win.iconFont
+                          font.pixelSize: Style.font.caption
+                          Behavior on rotation { NumberAnimation { duration: win.motion(200); easing.type: Easing.OutCubic } }
+                        }
+                      }
+
+                      MouseArea {
+                        id: appGrpArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.setAppGroupCollapsed(appGrp.groupId, appGrp.open)
+                      }
+                    }
+                  }
+
+                  // Category rows fold away with height and opacity together, matching the sidebar.
+                  Item {
+                    id: appGrpBody
+                    objectName: "appGroupBody-" + appGrp.groupId
+                    width: parent.width
+                    height: appGrp.open ? appGrpList.implicitHeight : 0
+                    opacity: appGrp.open ? 1 : 0
+                    visible: height > 0
+                    clip: true
+                    Behavior on height { NumberAnimation { duration: win.motion(200); easing.type: Easing.OutCubic } }
+                    Behavior on opacity { NumberAnimation { duration: win.motion(200); easing.type: Easing.OutCubic } }
+
+                    Column {
+                      id: appGrpList
+                      width: parent.width
+                      Repeater {
+                        model: appGrp.groupApps
+                        delegate: AppRuleRow {
+                          required property var modelData
+                          appKey: String(modelData.appKey || "")
+                          appName: String(modelData.appName || modelData.appKey || "")
+                          idleSubtitle: "No notifications yet"
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }

@@ -76,8 +76,9 @@ Item {
   readonly property bool canUndoPolicy: policyUndoStack.length > 0
   property bool settingsWindowOpen: false
   property string settingsPane: "general"
-  // Settings sidebar groups the user folded, kept while WatchOut runs.
+  // Settings sidebar groups and Installed apps categories the user folded, kept while WatchOut runs.
   property var settingsCollapsedGroups: []
+  property var settingsCollapsedAppGroups: []
 
   function normalizeSettingsPane(tab) {
     var s = String(tab || "general").trim().toLowerCase()

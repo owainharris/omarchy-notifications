@@ -796,3 +796,48 @@ test("an app added by name keeps its custom flag through normalization", () => {
   const apps = Policy.listInstalledApps([{ id: "constructor", name: "Constructor" }], [Policy.parseHiddenDesktopIds("", false)])
   assert.deepEqual(Array.from(apps, a => a.appKey), ["constructor"])
 })
+
+test("installed apps classify into desktop categories, web apps, and terminal utilities", () => {
+  const entries = [
+    { id: "Linear", name: "Linear", categories: [], execString: "omarchy-launch-webapp https://linear.app" },
+    { id: "msedge-ompifgpmddkgmclendfeacglnodjjndh-Default", name: "Microsoft Teams (PWA)", categories: [], execString: "/opt/microsoft/msedge/microsoft-edge --profile-directory=Default --app-id=ompifgpmddkgmclendfeacglnodjjndh" },
+    { id: "chrome-agimnkijcaahngcdmfeangaknmldooml-Default", name: "YouTube", categories: [], execString: "/opt/helium-browser-bin/helium-wrapper --profile-directory=Default --app-id=agimnkijcaahngcdmfeangaknmldooml" },
+    { id: "cursor", name: "Cursor", categories: ["TextEditor", "Development", "IDE"], execString: "cursor %U" },
+    { id: "teams-for-linux", name: "Teams for Linux", categories: ["Chat", "Network", "Office"], execString: "teams-for-linux" },
+    { id: "wordcraft", name: "WordCraft", categories: ["Office", "WordProcessor"], execString: "wordcraft %F" },
+    { id: "cliamp", name: "cliamp", categories: ["Audio", "Music", "AudioVideo"], execString: "cliamp" },
+    { id: "gimp", name: "GIMP", categories: ["Graphics", "2DGraphics"], execString: "gimp" },
+    { id: "Docker", name: "Docker", categories: [], execString: "xdg-terminal-exec --app-id=TUI.tile -e omarchy-launch-docker-tui" },
+    { id: "omacalc", name: "Calculator", categories: ["Utility", "Calculator"], execString: "omacalc" },
+    { id: "cups", name: "Manage Printing", categories: ["System", "Settings"], execString: "xdg-open http://localhost:631/" },
+    { id: "steam", name: "Steam", categories: ["Network", "Game"], execString: "steam" },
+    { id: "balatro", name: "Balatro", categories: ["Game"], execString: "balatro" },
+    { id: "mystery", name: "Mystery Tool", categories: [], execString: "/usr/bin/mystery" },
+  ]
+  const apps = Policy.listInstalledApps(entries)
+  const byName = Object.fromEntries(apps.map(a => [a.appName, a.group]))
+  assert.equal(byName["Linear"], "web")
+  assert.equal(byName["Microsoft Teams (PWA)"], "web")
+  assert.equal(byName["YouTube"], "web")
+  assert.equal(byName["Cursor"], "development")
+  // First standard XDG main category wins when an app lists several.
+  assert.equal(byName["Teams for Linux"], "internet")
+  assert.equal(byName["Steam"], "internet")
+  assert.equal(byName["WordCraft"], "office")
+  assert.equal(byName["cliamp"], "media")
+  assert.equal(byName["GIMP"], "media")
+  // Omarchy TUI terminal app lands in utilities, not web apps.
+  assert.equal(byName["Docker"], "utilities")
+  assert.equal(byName["Calculator"], "utilities")
+  assert.equal(byName["Manage Printing"], "system")
+  assert.equal(byName["Balatro"], "games")
+  assert.equal(byName["Mystery Tool"], "other")
+
+  const grouped = Policy.groupInstalledApps(apps)
+  assert.deepEqual(Array.from(grouped, g => g.id), ["web", "development", "office", "internet", "media", "utilities", "system", "games", "other"])
+  assert.deepEqual(Array.from(grouped, g => g.label), ["Web apps", "Development", "Office", "Internet", "Media", "Utilities", "System & settings", "Games", "Other"])
+  // Empty groups are omitted.
+  const webOnly = Policy.groupInstalledApps(apps.filter(a => a.group === "web"))
+  assert.deepEqual(Array.from(webOnly, g => g.id), ["web"])
+  assert.equal(webOnly[0].apps.length, 3)
+})
