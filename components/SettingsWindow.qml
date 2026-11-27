@@ -488,6 +488,58 @@ FloatingWindow {
     return -1
   }
 
+  // ------------------------------------------------------------------ apps
+  // Your apps: seen in notifications, or given rules (custom names included).
+  // Installed apps: the rest of Omarchy's Apps list, kept in place when a rule
+  // is set so rows don't jump.
+  readonly property var installedList: service && service.installedApps ? service.installedApps : []
+  readonly property var installedKeys: {
+    var m = Object.create(null)
+    for (var i = 0; i < installedList.length; i++) m[installedList[i].appKey] = true
+    return m
+  }
+  readonly property var yourApps: {
+    var apps = service && service.knownApps ? service.knownApps : []
+    return apps.filter(function(a) { return a.seen || !installedKeys[a.appKey] })
+  }
+  readonly property var installedRows: {
+    var seen = Object.create(null)
+    var apps = service && service.knownApps ? service.knownApps : []
+    for (var i = 0; i < apps.length; i++) if (apps[i].seen) seen[apps[i].appKey] = true
+    return installedList.filter(function(a) { return !seen[a.appKey] })
+  }
+  property string appFilter: ""
+  readonly property var filteredInstalledRows: {
+    var q = appFilter.trim().toLowerCase()
+    if (!q) return installedRows
+    return installedRows.filter(function(a) { return a.appName.toLowerCase().indexOf(q) >= 0 || a.appKey.indexOf(q) >= 0 })
+  }
+
+  property bool appAddOpen: false
+  property string appAddName: ""
+  property string appAddError: ""
+
+  function openAppAdd() {
+    appAddOpen = true
+    appAddName = ""
+    appAddError = ""
+    scrollToItem(appAddCard)
+    Qt.callLater(function() { if (appAddCard.visible) appAddInput.focusInput() })
+  }
+
+  function closeAppAdd() {
+    appAddOpen = false
+    appAddName = ""
+    appAddError = ""
+  }
+
+  function submitAppAdd() {
+    if (!service) return
+    var err = service.addCustomApp(appAddName)
+    if (err) { appAddError = err; return }
+    closeAppAdd()
+  }
+
   // ------------------------------------------------------------------ setting-level search
   // While searching, the sidebar lists each pane that matches with the
   // settings inside it that match, read from the rows the panes render.
@@ -1393,6 +1445,8 @@ FloatingWindow {
     signal committed(string value)
     signal edited(string value)
     signal focused(var inputRef)
+    signal submitted(string value)   // Enter
+    function focusInput() { biInput.forceActiveFocus() }
     height: Style.space(28)
     radius: Style.space(5)
     color: win.stageBg
@@ -1447,6 +1501,7 @@ FloatingWindow {
       onTextChanged: if (!activeFocus) cursorPosition = 0
       onTextEdited: bi.edited(text)
       onEditingFinished: bi.committed(text)
+      onAccepted: bi.submitted(text)
       Binding {
         target: biInput
         property: "text"
@@ -1686,6 +1741,55 @@ FloatingWindow {
       implicitHeight: childrenRect.height
       width: implicitWidth
       height: implicitHeight
+    }
+  }
+
+  // One app's rules: Focus allowance, stack or coalesce, and mute.
+  component AppRuleRow: FlatRow {
+    id: arr
+    property string appKey: ""
+    property string appName: ""
+    property bool removable: false
+    property string idleSubtitle: ""
+    readonly property var rule: win.service && win.service.policy && win.service.policy.apps
+      && Object.prototype.hasOwnProperty.call(win.service.policy.apps, appKey) ? win.service.policy.apps[appKey] : null
+    readonly property bool isMuted: !!(rule && (rule.muteBanners || rule.muteSound))
+    readonly property bool isAllowed: !!(win.service && win.service.policy && win.service.policy.globalMute && win.service.policy.globalMute.allowApps && win.service.policy.globalMute.allowApps.indexOf(appKey) >= 0)
+    title: appName
+    subtitle: isMuted ? "Muted · no banners or sound"
+      : (rule && rule.coalesce === "latest") ? "Updates fold into the latest card"
+      : (!rule && !isAllowed && idleSubtitle.length > 0) ? idleSubtitle
+      : "Each notification gets its own card"
+    dimmed: isMuted
+    Row {
+      spacing: Style.space(8)
+      ActionBtn {
+        label: arr.isAllowed ? "Allowed in Focus" : "Allow in Focus"
+        accentTone: arr.isAllowed
+        onClicked: if (win.service) win.service.toggleGlobalAllowApp(arr.appKey)
+      }
+      SegControl {
+        options: ["Stack", "Coalesce"]
+        current: arr.rule && arr.rule.coalesce === "latest" ? "Coalesce" : "Stack"
+        onPicked: function(v) { if (win.service) win.service.setAppCoalesce(arr.appKey, arr.appName, v === "Coalesce" ? "latest" : "stack") }
+      }
+      RectSwitch {
+        anchors.verticalCenter: parent.verticalCenter
+        checked: !arr.isMuted
+        Accessible.role: Accessible.CheckBox
+        Accessible.name: arr.appName
+        onToggled: function(v) { if (win.service) win.service.setAppMute(arr.appKey, arr.appName, !v, !v, v ? "none" : "forever") }
+      }
+      ActionBtn {
+        objectName: "appRemove"
+        visible: arr.removable
+        glyph: "\u{f0156}"
+        label: ""
+        ghost: true
+        accessibleLabel: "Remove " + arr.appName
+        tip: "Remove " + arr.appName
+        onClicked: if (win.service) win.service.removeAppRules(arr.appKey)
+      }
     }
   }
 
@@ -2199,6 +2303,7 @@ FloatingWindow {
         if (win.draft !== null) { win.draft = null; event.accepted = true; return }
         if (win.hookDraft !== null) { win.hookDraft = null; win.captureCountdown = 0; event.accepted = true; return }
         if (win.actDraft !== null) { win.closeActionEditor(); event.accepted = true; return }
+        if (win.appAddOpen) { win.closeAppAdd(); event.accepted = true; return }
         if (win.service) win.service.closeSettings()
         event.accepted = true
       }
@@ -3612,45 +3717,96 @@ FloatingWindow {
             Section {
               first: true
               title: "Apps"
-              count: win.service && win.service.knownApps && win.service.knownApps.length > 0 ? String(win.service.knownApps.length) : ""
-              hint: "Mute an app, let it through Focus, or fold its updates into one card"
-              keywords: "apps rules mute coalesce stack allow focus"
+              count: win.yourApps.length > 0 ? String(win.yourApps.length) : ""
+              hint: "Apps that have notified, and apps you added. Mute one, let it through Focus, or fold its updates into one card"
+              keywords: "apps rules mute coalesce stack allow focus add custom"
+              headerActions: ActionBtn {
+                label: "Add app"
+                glyph: "\u{f0415}"
+                textAccent: true
+                onClicked: win.openAppAdd()
+              }
               EmptyNote {
-                visible: !win.service || !win.service.knownApps || win.service.knownApps.length === 0
-                text: "No apps seen yet. Send a Test Alert or wait for a notification, and each app gets its own row here."
+                visible: win.yourApps.length === 0 && !win.appAddOpen
+                text: "No apps yet. Pick one from Installed apps below, add one by name, or wait for a notification."
               }
               Repeater {
-                model: win.service ? win.service.knownApps : []
-                delegate: FlatRow {
+                model: win.yourApps
+                delegate: AppRuleRow {
                   required property var modelData
-                  readonly property string appKey: String(modelData.appKey || "")
-                  readonly property string appName: String(modelData.appName || appKey)
-                  readonly property var rule: win.service && win.service.policy && win.service.policy.apps ? (win.service.policy.apps[appKey] || {}) : ({})
-                  readonly property bool isMuted: !!(rule.muteBanners || rule.muteSound)
-                  readonly property bool isAllowed: !!(win.service && win.service.policy && win.service.policy.globalMute && win.service.policy.globalMute.allowApps && win.service.policy.globalMute.allowApps.indexOf(appKey) >= 0)
-                  title: appName
-                  subtitle: isMuted ? "Muted · no banners or sound" : (rule.coalesce === "latest" ? "Updates fold into the latest card" : "Each notification gets its own card")
-                  dimmed: isMuted
-                  Row {
-                    spacing: Style.space(8)
-                    ActionBtn {
-                      label: isAllowed ? "Allowed in Focus" : "Allow in Focus"
-                      accentTone: isAllowed
-                      onClicked: if (win.service) win.service.toggleGlobalAllowApp(appKey)
-                    }
-                    SegControl {
-                      options: ["Stack", "Coalesce"]
-                      current: rule.coalesce === "latest" ? "Coalesce" : "Stack"
-                      onPicked: function(v) { if (win.service) win.service.setAppCoalesce(appKey, appName, v === "Coalesce" ? "latest" : "stack") }
-                    }
-                    RectSwitch {
-                      anchors.verticalCenter: parent.verticalCenter
-                      checked: !isMuted
-                      Accessible.role: Accessible.CheckBox
-                      Accessible.name: appName
-                      onToggled: function(v) { if (win.service) win.service.setAppMute(appKey, appName, !v, !v, v ? "none" : "forever") }
-                    }
-                  }
+                  appKey: String(modelData.appKey || "")
+                  appName: String(modelData.appName || modelData.appKey || "")
+                  // Added by name in Settings: the user's own entry, so it can be removed.
+                  removable: !!(rule && rule.custom)
+                }
+              }
+            }
+
+            // Adding an app by name, for senders that aren't in the Apps list.
+            Card {
+              id: appAddCard
+              visible: win.appAddOpen
+              emphasized: true
+              Column {
+                width: parent.width
+                spacing: Style.space(6)
+                FieldLabel { text: "App name, as it appears on its notifications"; active: true }
+                BoundInput {
+                  id: appAddInput
+                  width: parent.width
+                  placeholder: "e.g. Backup script"
+                  boundText: win.appAddName
+                  onEdited: function(v) { win.appAddName = v; win.appAddError = "" }
+                  onSubmitted: function(v) { win.appAddName = v; win.submitAppAdd() }
+                }
+                Text {
+                  visible: win.appAddError.length > 0
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  textFormat: Text.PlainText
+                  text: win.appAddError
+                  color: win.danger
+                  font.family: win.uiFont
+                  font.pixelSize: Style.font.body
+                }
+                FieldLabel {
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: "For apps that aren't in Omarchy's Apps list, such as a script that sends notify-send -a \"My backup script\"."
+                }
+              }
+              Row {
+                anchors.right: parent.right
+                spacing: Style.space(8)
+                ActionBtn { label: "Cancel"; ghost: true; onClicked: win.closeAppAdd() }
+                ActionBtn { objectName: "appAddSubmit"; label: "Add app"; primary: true; onClicked: win.submitAppAdd() }
+              }
+            }
+
+            // Omarchy's Apps list, so an app can have rules before it notifies.
+            Section {
+              title: "Installed apps"
+              count: win.installedRows.length > 0 ? String(win.installedRows.length) : ""
+              hint: "From Omarchy's Apps list. Set rules before an app sends anything"
+              keywords: "installed apps launcher omarchy desktop entries"
+              headerActions: BoundInput {
+                width: Style.space(180)
+                placeholder: "Filter apps"
+                boundText: win.appFilter
+                onEdited: function(v) { win.appFilter = v }
+              }
+              EmptyNote {
+                visible: win.filteredInstalledRows.length === 0
+                text: win.appFilter.trim().length > 0 ? "No installed apps match “" + win.appFilter.trim() + "”."
+                  : "Every installed app is already in your apps above."
+              }
+              Repeater {
+                model: win.filteredInstalledRows
+                delegate: AppRuleRow {
+                  required property var modelData
+                  appKey: String(modelData.appKey || "")
+                  appName: String(modelData.appName || modelData.appKey || "")
+                  idleSubtitle: "No notifications yet"
                 }
               }
             }

@@ -155,6 +155,68 @@ ShellRoot {
         return
       case 71:
         root.report.afterNavigate = { collapsed: svc.settingsCollapsedGroups, pane: sw.activePane }
+        // Apps & Rules: Omarchy's Apps list, plus an app added by name.
+        sw.navigateTo("apps")
+        root.stage = 72
+        return
+      case 72: {
+        var installed = sw.installedRows.length
+        // Through the window's add flow: open, type, press its Add app button.
+        sw.openAppAdd()
+        sw.appAddName = "My backup script"
+        root.find(sw.contentItem, function(i) { return i.objectName === "appAddSubmit" }).clicked()
+        var added = sw.appAddOpen ? sw.appAddError : ""
+        var dup = svc.addCustomApp("my backup script")
+        var empty = svc.addCustomApp("   ")
+        // An installed app's name is refused, so it can't get a second row.
+        var firstInstalled = sw.installedRows.length > 0 ? sw.installedRows[0].appName : ""
+        var installedDup = firstInstalled ? svc.addCustomApp(firstInstalled.toUpperCase()) : "none installed"
+        // A name that is also an Object.prototype key is an ordinary app.
+        var ctorAdded = svc.addCustomApp("constructor")
+        var ctorListed = sw.yourApps.filter(function(a) { return a.appKey === "constructor" }).length
+        svc.removeAppRules("constructor")
+        // With no rule yet, the setters treat the key as an ordinary app too.
+        svc.setAppCoalesce("constructor", "Constructor", "latest")
+        var ctorRule = Object.prototype.hasOwnProperty.call(svc.policy.apps, "constructor") ? svc.policy.apps["constructor"].coalesce : ""
+        var ctorSaved = JSON.stringify(svc.policy.apps).indexOf('"constructor"') >= 0
+        svc.removeAppRules("constructor")
+        // A refused name keeps the editor open with the reason.
+        sw.openAppAdd()
+        sw.appAddName = "MY BACKUP SCRIPT"
+        sw.submitAppAdd()
+        var dupShown = sw.appAddOpen && sw.appAddError.length > 0
+        sw.appFilter = "zz-no-such-app-zz"
+        root.report.apps = { installed: installed, added: added, dup: dup, empty: empty, dupShown: dupShown, installedDup: installedDup, ctorAdded: ctorAdded, ctorListed: ctorListed, ctorRule: ctorRule, ctorSaved: ctorSaved,
+                             noMatch: sw.filteredInstalledRows.length }
+        sw.appFilter = ""
+        root.stage = 73
+        return
+      }
+      case 73: {
+        var mine = sw.yourApps.filter(function(a) { return a.appKey === "my backup script" })
+        var row = root.find(sw.contentItem, function(i) { return i.appKey === "my backup script" && i.removable !== undefined })
+        root.report.apps.listed = mine.length
+        root.report.apps.removable = !!(row && row.removable)
+        root.report.apps.ruleLabel = svc.policy.apps["my backup script"] ? svc.policy.apps["my backup script"].label : ""
+        root.shot("v4-apps")
+        root.stage = 731
+        return
+      }
+      case 731: {
+        sw.closeAppAdd()
+        root.report.apps.closed = !sw.appAddOpen
+        root.stage = 74
+        return
+      }
+      case 74: {
+        // The row's own × button.
+        var row = root.find(sw.contentItem, function(i) { return i.appKey === "my backup script" && i.removable !== undefined })
+        root.find(row, function(i) { return i.objectName === "appRemove" }).clicked()
+        root.stage = 75
+        return
+      }
+      case 75:
+        root.report.apps.afterRemove = sw.yourApps.filter(function(a) { return a.appKey === "my backup script" }).length
         root.stage = 8
         root.ticks = 0
         return
@@ -224,9 +286,18 @@ def main():
         assert report["collapsed"]["service"] == [2], report["collapsed"]
         assert report["foldedBodyFound"], "collapsed group body did not fold to zero height"
         assert report["afterNavigate"]["collapsed"] == [], "navigating into a folded group must unfold it"
+        a = report["apps"]
+        assert a["installed"] > 0, f"no installed apps picked up from the Apps list: {a}"
+        assert a["added"] == "" and a["listed"] == 1 and a["removable"] and a["ruleLabel"] == "My backup script", a
+        assert a["dup"] and a["empty"] and a["dupShown"], f"duplicate or empty names must be refused: {a}"
+        assert a["closed"], a
+        assert a["ctorRule"] == "latest" and a["ctorSaved"], f"setters must store a rule for constructor: {a}"
+        assert a["ctorAdded"] == "" and a["ctorListed"] == 1, f"an app named constructor must get a row: {a}"
+        assert "Installed apps" in a["installedDup"], f"an installed app's name must be refused: {a}"
+        assert a["noMatch"] == 0 and a["afterRemove"] == 0, a
         assert not problems, "QML warnings:\n" + "\n".join(problems)
 
-        print(json.dumps({"search": s, "afterEnter": report["afterEnter"], "collapsed": report["collapsed"],
+        print(json.dumps({"apps": report["apps"], "search": s, "afterEnter": report["afterEnter"], "collapsed": report["collapsed"],
                           "afterNavigate": report["afterNavigate"], "shots": report["shots"]}, indent=1))
         print("settings-render: OK")
 

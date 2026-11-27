@@ -749,13 +749,13 @@ Item {
   }
 
   readonly property var knownApps: {
-    var map = {}
+    var map = Object.create(null)
     var list = []
     for (var i = 0; i < entries.length; i++) {
       var ak = Policy.normalizeAppKey(entries[i].desktopEntry, entries[i].app)
       if (!map[ak]) {
         map[ak] = true
-        list.push({ appKey: ak, appName: Policy.displayAppName(entries[i].app, entries[i].desktopEntry) })
+        list.push({ appKey: ak, appName: Policy.displayAppName(entries[i].app, entries[i].desktopEntry), seen: true })
       }
     }
     if (policy && policy.apps) {
@@ -768,6 +768,48 @@ Item {
       }
     }
     return list
+  }
+
+  // Omarchy's Apps list (the launcher's desktop entries), so rules can be set
+  // for an app before it ever notifies. Keyed by desktop id, which is the
+  // desktop-entry hint apps send with their notifications. Entries Omarchy
+  // keeps out of its launcher stay out here too: its launcher.hides list, and
+  // what its desktop-entries.sh scan marks hidden.
+  readonly property string omarchyRoot: omarchyPath || Quickshell.env("OMARCHY_PATH") || "/usr/share/omarchy"
+  readonly property var launcherEntries: DesktopEntries.applications ? DesktopEntries.applications.values : []
+  property var launcherHiddenIds: ({})
+  property var launcherScanHiddenIds: ({})
+  readonly property var installedApps: Policy.listInstalledApps(launcherEntries, [launcherHiddenIds, launcherScanHiddenIds])
+  property bool launcherScanQueued: false
+  onLauncherEntriesChanged: {
+    if (launcherScan.running) launcherScanQueued = true
+    else launcherScan.running = true
+  }
+
+  FileView {
+    path: service.omarchyRoot + "/default/omarchy/launcher.hides"
+    printErrors: false
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: service.launcherHiddenIds = Policy.parseHiddenDesktopIds(text(), false)
+    onLoadFailed: service.launcherHiddenIds = ({})
+  }
+
+  Process {
+    id: launcherScan
+    running: true
+    command: ["bash", service.omarchyRoot + "/shell/services/desktop-entries.sh",
+      [Quickshell.env("XDG_CURRENT_DESKTOP"), Quickshell.env("XDG_SESSION_DESKTOP"), Quickshell.env("DESKTOP_SESSION")]
+        .filter(function(v) { return String(v || "").length > 0 }).join(":")]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: service.launcherScanHiddenIds = Policy.parseHiddenDesktopIds(text, true)
+    }
+    onExited: {
+      if (!service.launcherScanQueued) return
+      service.launcherScanQueued = false
+      running = true
+    }
   }
 
   Commons.Translations {
@@ -1197,6 +1239,43 @@ Item {
     savePolicy()
   }
 
+  // An app named by the user, for senders that aren't in the Apps list (a
+  // script using notify-send -a, say). Keyed by name, as those notifications are.
+  // Returns "" or why it wasn't added.
+  function addCustomApp(name) {
+    var label = String(name || "").trim()
+    if (!label) return "Enter the app's name"
+    var ak = Policy.normalizeAppKey("", label)
+    if (ak === "__proto__") return "That name can't be used"
+    var lower = label.toLowerCase()
+    for (var i = 0; i < knownApps.length; i++)
+      if (knownApps[i].appKey === ak || String(knownApps[i].appName).toLowerCase() === lower)
+        return knownApps[i].appName + " is already in your apps"
+    for (var j = 0; j < installedApps.length; j++)
+      if (installedApps[j].appKey === ak || String(installedApps[j].appName).toLowerCase() === lower)
+        return installedApps[j].appName + " is already in Installed apps below"
+    pushPolicyUndo()
+    var next = Policy.normalizePolicy(policy)
+    next.apps[ak] = { label: label, muteBanners: false, muteSound: false, until: 0, coalesce: "stack", custom: true }
+    policy = next
+    savePolicy()
+    return ""
+  }
+
+  // Forget an app's rules and its Focus allowance.
+  function removeAppRules(appKey) {
+    var ak = Policy.normalizeAppKey(appKey, appKey)
+    var next = Policy.normalizePolicy(policy)
+    var idx = next.globalMute.allowApps.indexOf(ak)
+    var hasRule = Object.prototype.hasOwnProperty.call(next.apps, ak)
+    if (!hasRule && idx < 0) return
+    pushPolicyUndo()
+    delete next.apps[ak]
+    if (idx >= 0) next.globalMute.allowApps.splice(idx, 1)
+    policy = next
+    savePolicy()
+  }
+
   function toggleGlobalAllowApp(appKey) {
     pushPolicyUndo()
     var ak = Policy.normalizeAppKey(appKey, appKey)
@@ -1213,7 +1292,7 @@ Item {
     var now = Date.now()
     var ak = Policy.normalizeAppKey(appKey, appName)
     var next = Policy.normalizePolicy(policy)
-    var cur = next.apps[ak] || { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
+    var cur = Object.prototype.hasOwnProperty.call(next.apps, ak) ? next.apps[ak] : { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
     cur.label = appName || cur.label || ak
     cur.muteBanners = !!muteBanners
     cur.muteSound = !!muteSound
@@ -1228,7 +1307,7 @@ Item {
     pushPolicyUndo()
     var ak = Policy.normalizeAppKey(appKey, appName)
     var next = Policy.normalizePolicy(policy)
-    var cur = next.apps[ak] || { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
+    var cur = Object.prototype.hasOwnProperty.call(next.apps, ak) ? next.apps[ak] : { label: appName || ak, muteBanners: false, muteSound: false, until: 0, coalesce: "stack" }
     cur.label = appName || cur.label || ak
     cur.coalesce = mode === "latest" ? "latest" : "stack"
     next.apps[ak] = cur
