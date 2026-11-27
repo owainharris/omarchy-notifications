@@ -140,6 +140,18 @@ test("design normalization bounds geometry and restores invalid colors", () => {
   assert.equal(d.gap,3)
   assert.equal(d.mode,"Follow Omarchy")
   assert.equal(d.hex,"#758399")
+  assert.equal(d.density,"Balanced")
+  assert.equal(d.border,"Subtle")
+})
+
+test("v3 density presets normalize cleanly and migrate legacy cardPadding", () => {
+  assert.equal(Policy.normalizeDesign({ density: "compact" }).density, "Compact")
+  assert.equal(Policy.normalizeDesign({ density: "Airy" }).density, "Airy")
+  assert.equal(Policy.normalizeDesign({ cardPadding: 8 }).density, "Compact")
+  assert.equal(Policy.normalizeDesign({ cardPadding: 16 }).density, "Airy")
+  assert.equal(Policy.normalizeDesign({ border: "None" }).border, "None")
+  assert.deepEqual({ ...Policy.densityMetrics("Balanced") }, { panelPadding: 14, cardPadding: 14, radius: 12, gap: 8, groupGap: 12 })
+  assert.ok(Policy.contrastRatio({ r: 192/255, g: 202/255, b: 245/255 }, { r: 33/255, g: 34/255, b: 46/255 }) > 9.5)
 })
 
 test("validate custom roles and round-trip RGB", () => {

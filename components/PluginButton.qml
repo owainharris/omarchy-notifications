@@ -5,24 +5,41 @@ import qs.Commons
 Button {
   id: control
   required property color ink
-  leftPadding: Style.space(10)
-  rightPadding: Style.space(10)
-  topPadding: Style.space(6)
-  bottomPadding: Style.space(6)
-  opacity: enabled ? 1 : 0.42
+  property var service: null
+  property string variant: "neutral" // primary | neutral | ghost | dangerSoft | text
+  readonly property color bgFill: {
+    if (variant === "primary") return service ? service.accentInk : ink
+    if (variant === "dangerSoft") return service ? service.dangerSoft : Util.alpha(ink, 0.12)
+    if (variant === "text" || variant === "ghost") return "transparent"
+    return service ? service.selectedSurface : Util.alpha(ink, 0.08)
+  }
+  readonly property color fgColor: {
+    if (variant === "primary") return service ? service.onAccent : Commons.Color.background
+    if (variant === "dangerSoft") return service ? service.dangerInk : ink
+    if (variant === "text") return service ? service.ink2 : Util.alpha(ink, 0.72)
+    return service ? service.ink : ink
+  }
+  activeFocusOnTab: true
+  implicitHeight: Style.space(28)
+  leftPadding: Style.space(12)
+  rightPadding: Style.space(12)
+  opacity: enabled ? 1 : 0.45
+  Accessible.name: text
   contentItem: Text {
-    text: control.text
     textFormat: Text.PlainText
+    text: control.text
+    color: control.fgColor
+    font.family: control.service ? control.service.uiFont : "Adwaita Sans"
+    font.pixelSize: Style.font.bodySmall
+    font.weight: control.variant === "primary" ? Font.DemiBold : Font.Medium
     horizontalAlignment: Text.AlignHCenter
     verticalAlignment: Text.AlignVCenter
-    color: control.ink
-    font.family: Style.font.family
-    font.pixelSize: Style.font.bodySmall
   }
   background: Rectangle {
-    radius: Style.space(5)
-    color: Util.alpha(control.ink,control.down ? .17 : control.hovered ? .11 : .05)
-    border.width: control.visualFocus ? 2 : 1
-    border.color: Util.alpha(control.ink,control.visualFocus ? .75 : .24)
+    radius: Style.space(7)
+    color: control.hovered ? Qt.tint(control.bgFill, Util.alpha(control.ink, 0.06)) : control.bgFill
+    border.width: control.activeFocus ? 2 : (control.variant === "ghost" ? 1 : 0)
+    border.color: control.activeFocus ? (control.service ? Util.alpha(control.service.accentInk, 0.65) : control.ink)
+      : (control.service ? control.service.borderLine : Util.alpha(control.ink, 0.14))
   }
 }
