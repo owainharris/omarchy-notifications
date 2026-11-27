@@ -168,11 +168,11 @@ Column {
   // Section 1: Installed plugins header + S1 card
   Column {
     width: parent.width
-    spacing: Style.space(8)
+    spacing: Style.space(12)
 
     Item {
       width: parent.width
-      height: Style.space(26)
+      height: Style.space(40)
       Row {
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
@@ -182,8 +182,8 @@ Column {
           text: "Installed plugins"
           color: page.ink
           font.family: page.uiFont
-          font.pixelSize: Style.font.bodySmall
-          font.weight: Font.DemiBold
+          font.pixelSize: Style.fontPx(1.25)
+          font.weight: Font.Medium
         }
         Text {
           visible: page.bridge.rows.length > 0
@@ -307,8 +307,8 @@ Column {
                       text: String(installed.modelData.manifest.name || "")
                       color: page.ink
                       font.family: page.uiFont
-                      font.pixelSize: Style.font.body
-                      font.weight: Font.DemiBold
+                      font.pixelSize: Style.font.subtitle
+                      font.weight: Font.Medium
                     }
                     Text {
                       anchors.verticalCenter: parent.verticalCenter
@@ -333,7 +333,7 @@ Column {
                       text: installed.modelData.error || (installed.modelData.enabled ? "Enabled" : "Disabled")
                       color: installed.modelData.error ? page.danger : page.ink2
                       font.family: page.uiFont
-                      font.pixelSize: Style.font.caption
+                      font.pixelSize: Style.font.body
                     }
                   }
                 }

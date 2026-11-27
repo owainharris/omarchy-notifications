@@ -83,6 +83,7 @@
   },
   "source.webhook": "Webhook",
   "action.more": "More actions",
+  "action.noRules": "No Actions rules match this notification",
   "action.copy": "Copy",
   "action.snooze": "Snooze",
   "action.mute": "Mute",
