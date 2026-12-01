@@ -61,7 +61,7 @@ FloatingWindow {
     { id: "actions",    group: 1, glyph: "\u{f140c}", title: strings.t("actions.pane.title"), subtitle: strings.t("actions.pane.subtitle"), keywords: "actions automation rules run auto trigger match regex script ai agent approve clipboard copy forward webhook cooldown rate limit" },
     { id: "webhooks",   group: 1, glyph: "\u{f0628}", title: "Webhooks",           subtitle: "Turn requests from other services into notifications, privately or through Tailscale Funnel", keywords: "webhooks http listener tailscale funnel auth header hmac secret capture sample mapping template filter" },
     { id: "plugins",    group: 1, glyph: "\u{f0431}", title: "Plugins",            subtitle: "Install local Lua packages and manage execution priority", keywords: "lua import zip plugins extensions approval" },
-    { id: "appearance", group: 2, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Theme, bar icon, drawer layout, and card density", keywords: "bar icon bell eye radar mark theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none density compact balanced airy border subtle none reset" },
+    { id: "appearance", group: 2, glyph: "\u{f03d8}", title: "Appearance",         subtitle: "Card style, theme, bar icon, drawer layout, and density", keywords: "card style modern system retro synthwave neon terminal glow bar icon bell eye radar mark theme color mode omarchy dark light custom swatches eyedropper drawer background opacity animation fan slide scale none density compact balanced airy border subtle none reset" },
     { id: "shortcuts",  group: 2, glyph: "\u{f030c}", title: "Shortcuts",          subtitle: "Global Hyprland keybindings and active profile hotkeys", keywords: "shortcuts hotkeys keybindings hyprland mute all workspace profile" }
   ]
 
@@ -996,36 +996,36 @@ FloatingWindow {
   }
 
   // ------------------------------------------------------------------ V3 tokens (shared from Service.qml)
-  readonly property string uiFont: service ? service.uiFont : "Adwaita Sans"
+  readonly property string uiFont: service ? service.chromeFont : "Adwaita Sans"
   readonly property string monoFont: service ? service.monoFont : Style.font.family
   readonly property string iconFont: service ? service.iconFont : Style.font.family
 
-  readonly property color surface: service ? service.surface : Commons.Color.popups.background
-  readonly property color ink: service ? service.ink : Commons.Color.popups.text
-  readonly property color muted: service ? service.ink2 : Util.alpha(ink, 0.72)
-  readonly property color ink3: service ? service.ink3 : Util.alpha(ink, 0.58)
-  readonly property color dim: service ? service.ink3 : Util.alpha(ink, 0.55)
-  readonly property color disabledInk: service ? service.ink4 : Util.alpha(ink, 0.40)
-  readonly property color accent: service ? service.accentInk : Commons.Color.accent
-  readonly property color danger: service ? service.dangerInk : Commons.Color.urgent
-  readonly property color onAccent: service ? service.onAccent : Commons.Color.background
-  readonly property color onDanger: service ? service.onDanger : onAccent
-  readonly property bool lightSurface: service ? service.lightSurface : Policy.luminance(surface) > 0.179
+  readonly property color surface: service ? service.chrome.surface : Commons.Color.popups.background
+  readonly property color ink: service ? service.chrome.ink : Commons.Color.popups.text
+  readonly property color muted: service ? service.chrome.ink2 : Util.alpha(ink, 0.72)
+  readonly property color ink3: service ? service.chrome.ink3 : Util.alpha(ink, 0.58)
+  readonly property color dim: service ? service.chrome.ink3 : Util.alpha(ink, 0.55)
+  readonly property color disabledInk: service ? service.chrome.ink4 : Util.alpha(ink, 0.40)
+  readonly property color accent: service ? service.chrome.accentInk : Commons.Color.accent
+  readonly property color danger: service ? service.chrome.dangerInk : Commons.Color.urgent
+  readonly property color onAccent: service ? service.chrome.onAccent : Commons.Color.background
+  readonly property color onDanger: service ? service.chrome.onDanger : onAccent
+  readonly property bool lightSurface: service ? service.chrome.lightSurface : Policy.luminance(surface) > 0.179
 
-  readonly property color okTone: service ? service.okInk : (lightSurface ? "#286b37" : "#9ece6a")
-  readonly property color warnTone: service ? service.warnInk : (lightSurface ? "#8a5b00" : "#e0af68")
-  readonly property color altTone: service ? service.altInk : (lightSurface ? "#6941c6" : "#bb9af7")
+  readonly property color okTone: service ? service.chrome.okInk : (lightSurface ? "#286b37" : "#9ece6a")
+  readonly property color warnTone: service ? service.chrome.warnInk : (lightSurface ? "#8a5b00" : "#e0af68")
+  readonly property color altTone: service ? service.chrome.altInk : (lightSurface ? "#6941c6" : "#bb9af7")
 
-  readonly property color sidebarBg: service ? service.canvasSurface : (lightSurface ? Qt.darker(surface, 1.04) : Qt.darker(surface, 1.15))
+  readonly property color sidebarBg: service ? service.chrome.canvasSurface : (lightSurface ? Qt.darker(surface, 1.04) : Qt.darker(surface, 1.15))
   readonly property color topbarBg: surface
-  readonly property color stageBg: service ? service.wellSurface : (lightSurface ? Qt.darker(surface, 1.04) : Qt.darker(surface, 1.18))
-  readonly property color cardBg: service ? service.cardSurface : Qt.tint(surface, Util.alpha(ink, 0.04))
-  readonly property color ctrlBg: service ? service.selectedSurface : Qt.tint(surface, Util.alpha(ink, 0.08))
-  readonly property color activeNavBg: service ? service.accentSoft : Qt.tint(surface, Util.alpha(accent, 0.14))
-  readonly property color activeNavBorder: service ? service.accentLine : Util.alpha(accent, 0.30)
-  readonly property color hairline: service ? service.hairline : Util.alpha(ink, lightSurface ? 0.08 : 0.06)
-  readonly property color edge: service ? service.borderLine : Util.alpha(ink, lightSurface ? 0.12 : 0.10)
-  readonly property color strongLine: service ? service.strongLine : Util.alpha(ink, lightSurface ? 0.20 : 0.16)
+  readonly property color stageBg: service ? service.chrome.wellSurface : (lightSurface ? Qt.darker(surface, 1.04) : Qt.darker(surface, 1.18))
+  readonly property color cardBg: service ? service.chrome.cardSurface : Qt.tint(surface, Util.alpha(ink, 0.04))
+  readonly property color ctrlBg: service ? service.chrome.selectedSurface : Qt.tint(surface, Util.alpha(ink, 0.08))
+  readonly property color activeNavBg: service ? service.chrome.accentSoft : Qt.tint(surface, Util.alpha(accent, 0.14))
+  readonly property color activeNavBorder: service ? service.chrome.accentLine : Util.alpha(accent, 0.30)
+  readonly property color hairline: service ? service.chrome.hairline : Util.alpha(ink, lightSurface ? 0.08 : 0.06)
+  readonly property color edge: service ? service.chrome.borderLine : Util.alpha(ink, lightSurface ? 0.12 : 0.10)
+  readonly property color strongLine: service ? service.chrome.strongLine : Util.alpha(ink, lightSurface ? 0.20 : 0.16)
   readonly property color knobColor: ink
   // Sidebar rows: a faint wash on hover and a stronger neutral one when selected.
   readonly property color navHoverBg: Qt.tint(sidebarBg, Util.alpha(ink, lightSurface ? 0.05 : 0.045))
@@ -1313,11 +1313,11 @@ FloatingWindow {
     radius: Style.space(7)
     opacity: interactive ? 1 : 0.42
     color: {
-      if (primary) return ab.hot ? (win.service ? win.service.accentHover : Qt.lighter(win.accent, 1.08)) : win.accent
+      if (primary) return ab.hot ? (win.service ? win.service.chrome.accentHover : Qt.lighter(win.accent, 1.08)) : win.accent
       if (textAccent) return ab.hot ? Util.alpha(win.accent, 0.10) : "transparent"
       if (ghost) return ab.hot ? Util.alpha(win.ink, 0.06) : "transparent"
       if (accentTone) return ab.hot ? Qt.tint(win.activeNavBg, Util.alpha(win.accent, 0.08)) : win.activeNavBg
-      if (dangerTone) return ab.hot ? Qt.tint(win.service ? win.service.dangerSoft : Util.alpha(win.danger, 0.14), Util.alpha(win.danger, 0.08)) : (win.service ? win.service.dangerSoft : Util.alpha(win.danger, 0.14))
+      if (dangerTone) return ab.hot ? Qt.tint(win.service ? win.service.chrome.dangerSoft : Util.alpha(win.danger, 0.14), Util.alpha(win.danger, 0.08)) : (win.service ? win.service.chrome.dangerSoft : Util.alpha(win.danger, 0.14))
       return ab.hot ? Qt.tint(win.ctrlBg, Util.alpha(win.ink, 0.06)) : win.ctrlBg
     }
     border.width: ab.activeFocus ? 2 : (ghost ? 1 : 0)
@@ -5551,94 +5551,41 @@ FloatingWindow {
             Section {
               first: true
               title: "Live preview"
-              count: (win.d.showDrawerBackground === false ? "Floating" : ("Drawer " + Math.round(opacitySlider.value) + "%")) + " · " + String(win.d.density || "Balanced") + " · " + String(win.d.openAnimation || "Fan")
+              count: Policy.CARD_STYLE_LABELS[win.service ? win.service.cardStyle : "modern"] + " · " + (win.d.showDrawerBackground === false ? "Floating" : ("Drawer " + Math.round(opacitySlider.value) + "%")) + " · " + String(win.d.density || "Balanced") + " · " + String(win.d.openAnimation || "Fan")
               keywords: "live preview banner drawer"
               vpad: Style.space(14)
+              // Real cards on the drawer surface, so the preview matches the chosen card style.
               Rectangle {
+                id: previewStage
                 width: parent.width
-                height: Style.space(168)
+                height: previewCards.height + Style.space(28)
                 radius: Style.space(10)
-                color: win.stageBg
+                color: win.service ? (win.d.showDrawerBackground === false ? win.stageBg : win.service.surface) : win.stageBg
                 clip: true
-
-                // Left: V3 Cursor approval card (accent-wash, mono command well, Allow + neutral Reject)
-                Rectangle {
-                  x: Style.space(14); y: Style.space(14)
-                  width: (parent.width - Style.space(42)) * 0.54
-                  height: Style.space(140)
-                  radius: Style.space(win.service && win.service.densityMetrics ? win.service.densityMetrics.radius : 12)
-                  color: win.service ? win.service.accentWash : win.cardBg
-                  border.width: 1
-                  border.color: win.service ? win.service.accentLine : win.activeNavBorder
-
-                  Row {
-                    x: Style.space(12); y: Style.space(10)
-                    spacing: Style.space(6)
-                    Rectangle {
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(20); height: width; radius: Style.space(5)
-                      color: win.activeNavBg
-                      Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "C"; color: win.accent; font.family: win.uiFont; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold }
-                    }
-                    Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: "Cursor"; color: win.muted; font.family: win.uiFont; font.pixelSize: Style.font.caption; font.weight: Font.Medium }
-                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: Style.space(5); height: width; radius: width / 2; color: win.accent }
-                    Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: "Needs approval"; color: win.accent; font.family: win.uiFont; font.pixelSize: Style.font.caption - 1; font.weight: Font.DemiBold }
-                  }
-                  Text { textFormat: Text.PlainText; x: Style.space(12); y: Style.space(36); width: parent.width - Style.space(24); elide: Text.ElideRight; text: "Approve shell command?"; color: win.ink; font.family: win.uiFont; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
-                  Rectangle {
-                    x: Style.space(12); y: Style.space(58)
-                    width: parent.width - Style.space(24); height: Style.space(26); radius: Style.space(6)
-                    color: win.stageBg; border.width: 1; border.color: win.hairline
-                    Text { textFormat: Text.PlainText; x: Style.space(8); anchors.verticalCenter: parent.verticalCenter; width: parent.width - Style.space(16); elide: Text.ElideRight; text: "npm test -- --watch=false"; color: win.ink; font.family: win.monoFont; font.pixelSize: Style.font.caption - 1 }
-                  }
-                  Row {
-                    x: Style.space(12); y: Style.space(96); spacing: Style.space(6)
-                    Rectangle {
-                      height: Style.space(28); width: prevAllowLbl.implicitWidth + Style.space(22); radius: Style.space(7)
-                      color: win.accent
-                      Text { id: prevAllowLbl; anchors.centerIn: parent; textFormat: Text.PlainText; text: "Allow"; color: win.onAccent; font.family: win.uiFont; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
-                    }
-                    Rectangle {
-                      height: Style.space(28); width: prevRejectLbl.implicitWidth + Style.space(22); radius: Style.space(7)
-                      color: win.ctrlBg
-                      Text { id: prevRejectLbl; anchors.centerIn: parent; textFormat: Text.PlainText; text: "Reject"; color: win.ink; font.family: win.uiFont; font.pixelSize: Style.font.bodySmall; font.weight: Font.Medium }
-                    }
-                  }
-                }
-
-                // Right: V3 Slack stack card with recessed unstroked peek layer
-                Item {
-                  readonly property bool bgOn: win.d.showDrawerBackground !== false
-                  x: Style.space(28) + (parent.width - Style.space(42)) * 0.54
+                Column {
+                  id: previewCards
+                  x: Math.max(Style.space(14), (parent.width - width) / 2)
                   y: Style.space(14)
-                  width: (parent.width - Style.space(42)) * 0.46
-                  height: Style.space(140)
-
-                  Rectangle {
-                    x: Style.space(10); y: Style.space(8)
-                    width: parent.width - Style.space(20); height: Style.space(108)
-                    radius: Style.space(win.service && win.service.densityMetrics ? win.service.densityMetrics.radius : 12)
-                    color: win.service ? win.service.peekSurface1 : Qt.darker(win.cardBg, 1.12)
-                    border.width: win.lightSurface ? 1 : 0; border.color: win.hairline
+                  width: Math.min(parent.width - Style.space(28), Style.space(460))
+                  spacing: win.service && win.service.densityMetrics ? Style.space(win.service.densityMetrics.gap) : Style.space(8)
+                  NotificationCard {
+                    objectName: "previewApprovalCard"
+                    width: parent.width
+                    service: win.service
+                    strings: strings
+                    unread: true
+                    entry: ({ app: "Cursor", desktopEntry: "cursor", summary: "Approve shell command?",
+                              body: "npm test -- --watch=false", ts: Date.now() - 30000, urgency: 1, live: true,
+                              actions: [{ id: "allow", label: "Allow" }, { id: "reject", label: "Reject" }] })
                   }
-                  Rectangle {
-                    x: 0; y: 0
-                    width: parent.width; height: Style.space(108)
-                    radius: Style.space(win.service && win.service.densityMetrics ? win.service.densityMetrics.radius : 12)
-                    color: win.cardBg
-                    border.width: (!parent.bgOn || win.lightSurface || win.d.border !== "None") ? 1 : 0
-                    border.color: !parent.bgOn ? win.edge : (win.service ? win.service.outline : win.hairline)
-                    Row {
-                      x: Style.space(12); y: Style.space(10); spacing: Style.space(6)
-                      Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Style.space(20); height: width; radius: Style.space(5); color: win.ctrlBg
-                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "#"; color: win.accent; font.family: win.uiFont; font.pixelSize: Style.font.caption - 1; font.weight: Font.Bold }
-                      }
-                      Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: "Slack · 3"; color: win.muted; font.family: win.uiFont; font.pixelSize: Style.font.caption; font.weight: Font.Medium }
-                    }
-                    Text { textFormat: Text.PlainText; x: Style.space(12); y: Style.space(38); width: parent.width - Style.space(24); elide: Text.ElideRight; text: "Maya Chen in #design"; color: win.ink; font.family: win.uiFont; font.pixelSize: Style.font.bodySmall; font.weight: Font.DemiBold }
-                    Text { textFormat: Text.PlainText; x: Style.space(12); y: Style.space(58); width: parent.width - Style.space(24); wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; text: "Eye and Radar icons look crisp at 16px."; color: win.muted; font.family: win.uiFont; font.pixelSize: Style.font.caption }
+                  NotificationCard {
+                    objectName: "previewMessageCard"
+                    width: parent.width
+                    service: win.service
+                    strings: strings
+                    unread: true
+                    entry: ({ app: "Slack", desktopEntry: "slack", summary: "Maya Chen in #design",
+                              body: "Eye and Radar icons look crisp at 16px.", ts: Date.now() - 180000, urgency: 1 })
                   }
                 }
               }
@@ -5646,8 +5593,87 @@ FloatingWindow {
 
             Section {
               title: "Theme & bar icon"
-              keywords: "bar icon bell eye radar mark logo theme color mode omarchy dark light custom upload own png svg"
+              keywords: "card style modern system retro synthwave neon terminal glow bar icon bell eye radar mark logo theme color mode omarchy dark light custom upload own png svg"
               FlatRow {
+                title: "Card style"
+                subtitle: win.d.cardStyle === "system" ? "Uses your Omarchy theme's notification colors, corners and font, and updates with the theme"
+                  : win.d.cardStyle === "retro" ? "Green phosphor text on black, with scanlines and glow"
+                  : win.d.cardStyle === "synthwave" ? "Neon pink and cyan on deep purple, with glowing edges and text"
+                  : "WatchOut's own design. Color mode sets its palette."
+                SegControl {
+                  objectName: "cardStyleControl"
+                  options: Policy.CARD_STYLES
+                  labels: Policy.CARD_STYLES.map(function(k) { return Policy.CARD_STYLE_LABELS[k] })
+                  current: String(win.d.cardStyle || "modern")
+                  onPicked: function(v) { win.designField("cardStyle", v) }
+                }
+              }
+              FlatRow {
+                objectName: "glowAmountRow"
+                visible: String(win.d.cardStyle || "modern") === "synthwave" && win.matchesSearch(searchText)
+                title: "Glow"
+                subtitle: "How strongly cards and text glow. 0 turns the glow off."
+                Row {
+                  spacing: Style.space(10)
+                  QQC.Slider {
+                    id: glowAmountSlider
+                    objectName: "glowAmountSlider"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(150)
+                    height: Style.space(24)
+                    from: 0; to: 100; stepSize: 5
+                    Accessible.name: "Glow"
+                    Binding {
+                      target: glowAmountSlider
+                      property: "value"
+                      value: Number(win.d.glowAmount !== undefined ? win.d.glowAmount : 60)
+                      when: !glowAmountSlider.pressed
+                    }
+                    onPressedChanged: {
+                      if (!pressed) {
+                        var rounded = Math.round(value)
+                        if (rounded !== Number(win.d.glowAmount)) win.designField("glowAmount", rounded)
+                      }
+                    }
+                    Keys.onReleased: function(e) {
+                      var rounded = Math.round(value)
+                      if (rounded !== Number(win.d.glowAmount)) win.designField("glowAmount", rounded)
+                    }
+                    background: Rectangle {
+                      x: glowAmountSlider.leftPadding
+                      y: glowAmountSlider.topPadding + glowAmountSlider.availableHeight / 2 - height / 2
+                      width: glowAmountSlider.availableWidth
+                      height: 5
+                      radius: 3
+                      color: win.stageBg
+                      Rectangle {
+                        width: glowAmountSlider.visualPosition * parent.width
+                        height: parent.height
+                        radius: 3
+                        color: win.accent
+                      }
+                    }
+                    handle: Rectangle {
+                      x: glowAmountSlider.leftPadding + glowAmountSlider.visualPosition * (glowAmountSlider.availableWidth - width)
+                      y: glowAmountSlider.topPadding + glowAmountSlider.availableHeight / 2 - height / 2
+                      width: 14; height: 14; radius: 7
+                      color: win.ink
+                      border.width: glowAmountSlider.activeFocus ? 2 : 0; border.color: win.accent
+                    }
+                  }
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(38); horizontalAlignment: Text.AlignRight
+                    textFormat: Text.PlainText
+                    text: Math.round(glowAmountSlider.value) + "%"
+                    color: win.ink
+                    font.family: win.monoFont; font.pixelSize: Style.font.caption
+                    font.features: ({ "tnum": 1 })
+                  }
+                }
+              }
+              FlatRow {
+                visible: String(win.d.cardStyle || "modern") === "modern" && win.matchesSearch(searchText)
                 title: "Color mode"
                 subtitle: "Follow the Omarchy theme live, or choose a fixed palette"
                 SegControl {
@@ -5737,7 +5763,7 @@ FloatingWindow {
               // Custom palette swatches (Custom mode only)
               Item {
                 readonly property string searchText: "custom color swatches palette panel card primary muted accent urgent eyedropper"
-                visible: win.d.mode === "Custom" && win.matchesSearch(searchText)
+                visible: win.d.mode === "Custom" && String(win.d.cardStyle || "modern") === "modern" && win.matchesSearch(searchText)
                 width: parent.width
                 height: customGrid.implicitHeight + Style.space(28)
                 Rectangle { width: parent.width; height: 1; color: win.hairline }
@@ -5827,6 +5853,7 @@ FloatingWindow {
                     id: opacitySlider
                     anchors.verticalCenter: parent.verticalCenter
                     width: Style.space(150)
+                    height: Style.space(24)
                     from: 0; to: 100; stepSize: 5
                     enabled: win.d.showDrawerBackground !== false
                     Accessible.name: "Background opacity"

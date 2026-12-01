@@ -1395,75 +1395,126 @@ Item {
   readonly property var design: policy.design
   readonly property var densityMetrics: Policy.densityMetrics(design.density)
 
-  // V3 typography split: Adwaita Sans for prose/UI, system mono for commands/URLs/keycaps, iconFont for Nerd Font glyphs.
-  readonly property string uiFont: "Adwaita Sans"
+  // Card style (Settings › Appearance › Card style). Modern is WatchOut's own
+  // design and the only style that uses Color mode. System follows the Omarchy
+  // theme's own notification colors, corners and font, and updates when the
+  // theme changes. Retro and Synthwave bring fixed palettes and a glow.
+  readonly property string cardStyle: Policy.normalizeCardStyle(design.cardStyle)
+  readonly property bool retroStyle: cardStyle === "retro"
+  readonly property bool synthwaveStyle: cardStyle === "synthwave"
+  readonly property bool systemStyle: cardStyle === "system"
+  // Glow drawn around cards and their text. Transparent means no glow.
+  readonly property color glowColor: retroStyle ? "#33ff66" : synthwaveStyle ? "#ff7edb" : "transparent"
+  readonly property bool glow: retroStyle || synthwaveStyle
+  // Glow strength, 0..1. Synthwave uses the Glow slider; Retro is fixed.
+  readonly property real glowSpread: synthwaveStyle ? Number(design.glowAmount) / 100 : 0.4
+
+  // Typography: Adwaita Sans for prose in Modern and Synthwave, the shell font in
+  // System, and the terminal font everywhere in Retro. Commands always use mono.
+  readonly property string uiFont: (retroStyle || systemStyle) ? Style.font.family : "Adwaita Sans"
   readonly property string monoFont: Style.font.family
   readonly property string iconFont: Style.font.family
+  // The Settings window keeps the Modern font whatever the card style.
+  readonly property string chromeFont: "Adwaita Sans"
+  // Card corner radius in unscaled points (cards pass it through Style.space).
+  readonly property real cardRadiusPt: retroStyle ? 0 : systemStyle ? Style.cornerRadius : densityMetrics.radius
 
-  // V3 color, tinting & dimming ladder derived from surface + ink + accent + danger.
-  readonly property color surface: design.mode === "Custom" ? design.panel : design.mode === "Light" ? "#f4f5f9" : design.mode === "Dark" ? "#1a1b26" : Commons.Color.popups.background
-  readonly property bool lightSurface: Policy.luminance(surface) > 0.179
-  readonly property color canvasSurface: lightSurface ? Qt.tint(surface, Util.alpha("#000000", 0.04)) : Qt.tint(surface, Util.alpha("#000000", 0.15))
-  readonly property color ink: {
+  // Modern base colors from Color mode.
+  readonly property color modernSurface: design.mode === "Custom" ? design.panel : design.mode === "Light" ? "#f4f5f9" : design.mode === "Dark" ? "#1a1b26" : Commons.Color.popups.background
+  readonly property color modernInk: {
     if (design.mode === "Custom") return design.primary
     if (design.mode === "Light") return "#242942"
     if (design.mode === "Dark") return "#c0caf5"
     var themeInk = Commons.Color.popups.text
-    return Policy.contrastRatio(themeInk, surface) >= 7.0 ? themeInk : (lightSurface ? "#242942" : "#c0caf5")
+    return Policy.contrastRatio(themeInk, modernSurface) >= 7.0 ? themeInk : (Policy.luminance(modernSurface) > 0.179 ? "#242942" : "#c0caf5")
   }
-  readonly property color cardSurface: design.mode === "Custom" ? design.card : lightSurface ? "#ffffff" : Qt.tint(surface, Util.alpha(ink, 0.04))
-  readonly property color hoverSurface: lightSurface ? Qt.tint(cardSurface, Util.alpha(ink, 0.03)) : Qt.tint(surface, Util.alpha(ink, 0.07))
-  readonly property color selectedSurface: lightSurface ? Qt.tint(surface, Util.alpha(ink, 0.06)) : Qt.tint(surface, Util.alpha(ink, 0.10))
-  readonly property color wellSurface: lightSurface ? Qt.tint(surface, Util.alpha(ink, 0.04)) : Qt.tint(surface, Util.alpha("#000000", 0.18))
-  readonly property color peekSurface1: lightSurface ? Qt.tint(cardSurface, Util.alpha(ink, 0.04)) : Qt.tint(cardSurface, Util.alpha("#000000", 0.16))
-  readonly property color peekSurface2: lightSurface ? Qt.tint(cardSurface, Util.alpha(ink, 0.08)) : Qt.tint(cardSurface, Util.alpha("#000000", 0.30))
 
-  // Three AA-verified readable ink tiers + disabled-only ink4.
-  readonly property color mutedInk: design.mode === "Custom" ? design.muted : Qt.tint(ink, Util.alpha(cardSurface, lightSurface ? 0.24 : 0.25))
-  readonly property color ink2: mutedInk
-  readonly property color ink3: Qt.tint(ink, Util.alpha(cardSurface, 0.36))
-  readonly property color ink4: Qt.tint(ink, Util.alpha(cardSurface, 0.60))
-
-  // Subtle borders & dividers (6% hairline / 10% border / 16% strong).
-  readonly property color hairline: Util.alpha(ink, lightSurface ? 0.08 : 0.06)
-  readonly property color borderLine: Util.alpha(ink, lightSurface ? 0.12 : 0.10)
-  readonly property color strongLine: Util.alpha(ink, lightSurface ? 0.20 : 0.16)
-
-  readonly property color accentInk: {
-    if (design.mode === "Custom") return design.accent
-    if (design.mode === "Light") return "#2e5cc9"
-    if (design.mode === "Dark") return "#7aa2f7"
-    var raw = Commons.Color.accent
-    return (lightSurface && Policy.contrastRatio(raw, cardSurface) < 4.5) ? Qt.darker(raw, 1.45) : raw
+  // Settings window colors: always Modern, so a card style never restyles Settings.
+  readonly property ColorLadder chrome: ColorLadder {
+    surface: service.modernSurface
+    ink: service.modernInk
+    card: service.design.mode === "Custom" ? service.design.card : null
+    muted: service.design.mode === "Custom" ? service.design.muted : null
+    accent: service.design.mode === "Custom" ? service.design.accent : service.design.mode === "Light" ? "#2e5cc9" : service.design.mode === "Dark" ? "#7aa2f7" : Commons.Color.accent
+    danger: service.design.mode === "Custom" ? service.design.urgent : service.design.mode === "Light" ? "#bf2f4a" : service.design.mode === "Dark" ? "#f7768e" : Commons.Color.urgent
+    adjustContrast: service.design.mode !== "Custom" && service.design.mode !== "Light" && service.design.mode !== "Dark"
   }
-  readonly property color dangerInk: {
-    if (design.mode === "Custom") return design.urgent
-    if (design.mode === "Light") return "#bf2f4a"
-    if (design.mode === "Dark") return "#f7768e"
-    var raw = Commons.Color.urgent
-    return (lightSurface && Policy.contrastRatio(raw, cardSurface) < 4.5) ? Qt.darker(raw, 1.35) : raw
+  // System: the colors the Omarchy shell uses for its own notifications.
+  readonly property ColorLadder systemPalette: ColorLadder {
+    readonly property color text: Commons.Color.notifications.text
+    surface: Commons.Color.popups.background
+    card: Commons.Color.notifications.background
+    ink: Policy.contrastRatio(text, Commons.Color.notifications.background) >= 4.5 ? text
+      : (Policy.luminance(Commons.Color.notifications.background) > 0.179 ? "#242942" : "#c0caf5")
+    muted: Qt.darker(ink, 1.15)
+    accent: Commons.Color.accent
+    danger: Commons.Color.urgent
+    warn: Commons.Color.warning
+    adjustContrast: true
   }
-  readonly property color warnInk: lightSurface ? "#8a5b00" : "#e0af68"
-  readonly property color okInk: lightSurface ? "#286b37" : "#9ece6a"
-  readonly property color altInk: lightSurface ? "#6941c6" : "#bb9af7"
+  // Retro: green phosphor on black, amber for urgent.
+  readonly property ColorLadder retroPalette: ColorLadder {
+    surface: "#000000"
+    card: "#030a04"
+    ink: "#33ff66"
+    muted: "#22c24c"
+    accent: "#8dffa8"
+    danger: "#ffb000"
+    warn: "#e5ff4d"
+    ok: "#33ff66"
+    alt: "#5cffd6"
+  }
+  // Synthwave: neon pink, cyan and sunset yellow on deep purple.
+  readonly property ColorLadder synthwavePalette: ColorLadder {
+    surface: "#1b1426"
+    card: "#2a2139"
+    ink: "#f9f3ff"
+    muted: "#c8b6e2"
+    accent: "#ff7edb"
+    danger: "#fe4450"
+    warn: "#fede5d"
+    ok: "#72f1b8"
+    alt: "#36f9f6"
+  }
+  readonly property ColorLadder ladder: retroStyle ? retroPalette : synthwaveStyle ? synthwavePalette : systemStyle ? systemPalette : chrome
 
-  // Dark surface ink on bright dark-mode accents/danger (6.79:1 / 6.46:1), white on deep light-mode hues.
-  readonly property color onAccent: Policy.luminance(accentInk) > 0.179 ? (lightSurface ? "#1a1b26" : surface) : "#ffffff"
-  readonly property color onDanger: Policy.luminance(dangerInk) > 0.179 ? (lightSurface ? "#1a1b26" : surface) : "#ffffff"
-  readonly property color accentHover: lightSurface ? Qt.darker(accentInk, 1.08) : Qt.tint(accentInk, Util.alpha("#ffffff", 0.12))
-
-  // Semantic soft (14% chip), wash (6% card tint), and line (30% tinted stroke).
-  readonly property color accentSoft: Qt.tint(cardSurface, Util.alpha(accentInk, 0.14))
-  readonly property color accentWash: Qt.tint(cardSurface, Util.alpha(accentInk, 0.06))
-  readonly property color accentLine: Qt.tint(cardSurface, Util.alpha(accentInk, 0.30))
-  readonly property color dangerSoft: Qt.tint(cardSurface, Util.alpha(dangerInk, 0.14))
-  readonly property color dangerWash: Qt.tint(cardSurface, Util.alpha(dangerInk, 0.06))
-  readonly property color dangerLine: Qt.tint(cardSurface, Util.alpha(dangerInk, 0.30))
-  readonly property color warnSoft: Qt.tint(cardSurface, Util.alpha(warnInk, 0.14))
-  readonly property color warnLine: Qt.tint(cardSurface, Util.alpha(warnInk, 0.30))
-  readonly property color okSoft: Qt.tint(cardSurface, Util.alpha(okInk, 0.14))
-  readonly property color okLine: Qt.tint(cardSurface, Util.alpha(okInk, 0.30))
-  readonly property color altSoft: Qt.tint(cardSurface, Util.alpha(altInk, 0.14))
+  // Card and drawer tokens, from the chosen card style.
+  readonly property color surface: ladder.surface
+  readonly property bool lightSurface: ladder.lightSurface
+  readonly property color canvasSurface: ladder.canvasSurface
+  readonly property color ink: ladder.ink
+  readonly property color cardSurface: ladder.cardSurface
+  readonly property color hoverSurface: ladder.hoverSurface
+  readonly property color selectedSurface: ladder.selectedSurface
+  readonly property color wellSurface: ladder.wellSurface
+  readonly property color peekSurface1: ladder.peekSurface1
+  readonly property color peekSurface2: ladder.peekSurface2
+  readonly property color mutedInk: ladder.ink2
+  readonly property color ink2: ladder.ink2
+  readonly property color ink3: ladder.ink3
+  readonly property color ink4: ladder.ink4
+  readonly property color hairline: ladder.hairline
+  readonly property color borderLine: ladder.borderLine
+  readonly property color strongLine: ladder.strongLine
+  readonly property color accentInk: ladder.accentInk
+  readonly property color dangerInk: ladder.dangerInk
+  readonly property color warnInk: ladder.warnInk
+  readonly property color okInk: ladder.okInk
+  readonly property color altInk: ladder.altInk
+  readonly property color onAccent: ladder.onAccent
+  readonly property color onDanger: ladder.onDanger
+  readonly property color accentHover: ladder.accentHover
+  readonly property color accentSoft: ladder.accentSoft
+  readonly property color accentWash: ladder.accentWash
+  readonly property color accentLine: ladder.accentLine
+  readonly property color dangerSoft: ladder.dangerSoft
+  readonly property color dangerWash: ladder.dangerWash
+  readonly property color dangerLine: ladder.dangerLine
+  readonly property color warnSoft: ladder.warnSoft
+  readonly property color warnLine: ladder.warnLine
+  readonly property color okSoft: ladder.okSoft
+  readonly property color okLine: ladder.okLine
+  readonly property color altSoft: ladder.altSoft
 
   // Drawer chrome. Off = floating mode: no drawer box, cards sit on the wallpaper.
   readonly property bool showDrawerBackground: design.showDrawerBackground !== false
@@ -1479,6 +1530,9 @@ Item {
     ? Qt.rgba(drawerBase.r, drawerBase.g, drawerBase.b, drawerBase.a * Math.max(0, Math.min(100, Number(design.drawerOpacity))) / 100)
     : "transparent"
   readonly property color outline: {
+    if (systemStyle) return Commons.Color.notifications.border
+    if (retroStyle) return Util.alpha(ink, 0.55)
+    if (synthwaveStyle) return Util.alpha(accentInk, 0.70)
     if (design.border === "None") return "transparent"
     if (design.border === "Custom") return Util.alpha(design.hex, 0.38)
     if (design.border === "Accent") return accentLine
@@ -2155,6 +2209,12 @@ Item {
     function drawerLayout(name: string): string {
       service.put("design", { drawerLayout: Policy.normalizeDrawerLayout(name) })
       return service.design.drawerLayout
+    }
+    // Card style, the same setting as Settings › Appearance › Card style:
+    // omarchy-shell kudos.notifications.settings cardStyle retro   (modern | system | retro | synthwave)
+    function cardStyle(name: string): string {
+      service.put("design", { cardStyle: Policy.normalizeCardStyle(name) })
+      return service.cardStyle
     }
     function webhookState(): string {
       return JSON.stringify({ status: service.webhookStatus, baseUrl: service.policy.webhooks.baseUrl,

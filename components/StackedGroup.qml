@@ -43,7 +43,7 @@ Item {
   readonly property int count: items.length
   readonly property bool isStack: count > 1
   readonly property var topItem: count > 0 ? items[0] : ({})
-  readonly property real cardRadius: Style.space(service && service.densityMetrics ? service.densityMetrics.radius : 12)
+  readonly property real cardRadius: Style.space(service && service.cardRadiusPt !== undefined ? service.cardRadiusPt : 12)
   readonly property int peekLayers: Math.min(2, Math.max(0, count - 1))
   readonly property real peekStep: Style.space(6)
   readonly property real peekInset: Style.space(10)

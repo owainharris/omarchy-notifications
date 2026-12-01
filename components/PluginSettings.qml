@@ -13,23 +13,23 @@ Column {
   property var service: bridge ? bridge.service : null
   spacing: Style.space(18)
 
-  readonly property color cardBg: service ? service.cardSurface : Util.alpha(ink, 0.04)
-  readonly property color wellBg: service ? service.wellSurface : Util.alpha(ink, 0.06)
-  readonly property color selectedBg: service ? service.selectedSurface : Util.alpha(ink, 0.10)
-  readonly property color ink2: service ? service.ink2 : Util.alpha(ink, 0.72)
-  readonly property color ink3: service ? service.ink3 : Util.alpha(ink, 0.58)
-  readonly property color hairline: service ? service.hairline : Util.alpha(ink, 0.08)
-  readonly property color borderLine: service ? service.borderLine : Util.alpha(ink, 0.12)
-  readonly property color strongLine: service ? service.strongLine : Util.alpha(ink, 0.16)
-  readonly property color accent: service ? service.accentInk : Commons.Color.accent
-  readonly property color onAccent: service ? service.onAccent : Commons.Color.background
-  readonly property color danger: service ? service.dangerInk : Commons.Color.urgent
-  readonly property color dangerSoft: service ? service.dangerSoft : Util.alpha(danger, 0.14)
-  readonly property color warn: service ? service.warnInk : "#e0af68"
-  readonly property color warnSoft: service ? service.warnSoft : Util.alpha(warn, 0.14)
-  readonly property color warnLine: service ? service.warnLine : Util.alpha(warn, 0.32)
-  readonly property color ok: service ? service.okInk : "#9ece6a"
-  readonly property string uiFont: service ? service.uiFont : "Adwaita Sans"
+  readonly property color cardBg: service ? service.chrome.cardSurface : Util.alpha(ink, 0.04)
+  readonly property color wellBg: service ? service.chrome.wellSurface : Util.alpha(ink, 0.06)
+  readonly property color selectedBg: service ? service.chrome.selectedSurface : Util.alpha(ink, 0.10)
+  readonly property color ink2: service ? service.chrome.ink2 : Util.alpha(ink, 0.72)
+  readonly property color ink3: service ? service.chrome.ink3 : Util.alpha(ink, 0.58)
+  readonly property color hairline: service ? service.chrome.hairline : Util.alpha(ink, 0.08)
+  readonly property color borderLine: service ? service.chrome.borderLine : Util.alpha(ink, 0.12)
+  readonly property color strongLine: service ? service.chrome.strongLine : Util.alpha(ink, 0.16)
+  readonly property color accent: service ? service.chrome.accentInk : Commons.Color.accent
+  readonly property color onAccent: service ? service.chrome.onAccent : Commons.Color.background
+  readonly property color danger: service ? service.chrome.dangerInk : Commons.Color.urgent
+  readonly property color dangerSoft: service ? service.chrome.dangerSoft : Util.alpha(danger, 0.14)
+  readonly property color warn: service ? service.chrome.warnInk : "#e0af68"
+  readonly property color warnSoft: service ? service.chrome.warnSoft : Util.alpha(warn, 0.14)
+  readonly property color warnLine: service ? service.chrome.warnLine : Util.alpha(warn, 0.32)
+  readonly property color ok: service ? service.chrome.okInk : "#9ece6a"
+  readonly property string uiFont: service ? service.chromeFont : "Adwaita Sans"
   readonly property string monoFont: service ? service.monoFont : Style.font.family
 
   property string confirmRemove: ""

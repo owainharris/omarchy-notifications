@@ -1,10 +1,12 @@
 <div align="center">
-  <img src="assets/icons/watchout-bell-unread.svg" alt="WatchOut icon" width="56" height="56" />
-  <h1>WatchOut</h1>
-  <p><strong>Beyond notifications.</strong></p>
+  <img src="assets/watchout-banner.png" alt="WatchOut for Omarchy. Beyond notifications." width="100%" />
   <p>
-    An extensible notification center for Omarchy that turns incoming events into actions,
-    from inline approvals and AI handoffs to webhooks and custom scripts.
+    <strong>Approve commands, reply to messages, and run scripts from your Omarchy notification drawer.</strong>
+  </p>
+  <p>
+    <a href="manifest.json"><img src="assets/badges/omarchy.svg" alt="Omarchy shell plugin" /></a>
+    <a href="Service.qml"><img src="assets/badges/quickshell.svg" alt="UI built with Quickshell" /></a>
+    <a href="examples/plugins/"><img src="assets/badges/lua.svg" alt="Lua plugin examples" /></a>
   </p>
   <p>
     <a href="#features">Features</a> ·
@@ -15,15 +17,7 @@
   </p>
 </div>
 
-<br />
-
-<div align="center">
-  <img src="assets/screenshots/drawer.png" alt="WatchOut floating notification drawer showing inline Cursor approval, GitHub webhook with completed AI action pill, stacked Slack group, and bar icon" width="440" />
-</div>
-
-<br />
-
-WatchOut replaces the shell's notification daemon from inside `omarchy-shell`. Open **Settings → Plugins → Import plugin** to review and install a local JSON or ZIP package. A Python helper manages WatchOut plugins. Each enabled Lua plugin runs in its own process.
+WatchOut runs inside `omarchy-shell` as the desktop notification daemon. Desktop apps and webhooks share one drawer. Open it from the bar to catch up on messages or answer a pending approval.
 
 ---
 
@@ -31,24 +25,41 @@ WatchOut replaces the shell's notification daemon from inside `omarchy-shell`. O
 
 ### Drawer and inline approvals
 
-Click the bar icon to open grouped, stacked notifications. Click any stack to drill into it, then press Escape or Back to return.
+Notifications from the same app form a stack. Click a stack to read its messages, then press Escape or Back to return to the drawer.
 
-- **Clean cards.** Each card shows the app, source ("GitHub · Webhook"), time, title, and body, with a small unread dot instead of a loudly colored card. Primary actions (Approve / Decline, Open, Send to AI) stay on one row while Copy, Snooze, Mute, Hide, and Close sit behind "...".
+- **Card actions.** Approval and reply controls stay visible while a request is live. Hover or focus a card for quick actions such as Copy, Snooze, and Mute. The “…” menu lists matching manual rules.
 - **Solid or floating.** Run the drawer as a solid side panel or turn off the drawer background to float cards directly over your wallpaper.
 - **Right, left or full screen.** Choose the drawer layout in **Settings › Appearance › Drawer**. Full screen fills the monitor you clicked with equal card columns that scroll; set it from the terminal with `omarchy-shell kudos.notifications.settings drawerLayout full` (`right`, `left` or `full`).
 - **Interactive CLI and Cursor approvals.** `bin/omarchy-notify send | ask | reply` speaks standard D-Bus notifications, so shell scripts can pause for Approve, Decline, or a typed reply. `bin/cursor-approve-hook` routes Cursor's shell and MCP approvals to WatchOut when Cursor is not focused.
 - **Send to AI.** Hands any notification to Omarchy's default agent (`omarchy-agent-prompt`) with an optional skill. If that command is not installed, WatchOut copies the prompt instead.
 
+![A Cursor approval with Allow, Reject and Feedback above a GitHub webhook notification](assets/screenshots/notification-cards.png)
+
 ---
 
-### Three selectable bar icons and live theming
+### Card styles
 
-Pick from three monochrome 24px SVG bar icons in **Settings › Appearance** (Bell, Eye, or Radar). Switching updates the Omarchy bar immediately with no shell restart, or from the terminal with `omarchy-shell kudos.notifications.settings barIcon eye`.
+Pick a card style in **Settings › Appearance › Card style**. The style applies to notification cards, banners, and the drawer. The Settings window always uses Modern.
+
+- **Modern** is WatchOut's default design. **Color mode** sets its palette: follow Omarchy, Dark, Light, or your own colors.
+- **System** uses the colors, corners, and font that Omarchy uses for its own notifications. It updates when you switch Omarchy themes.
+- **Retro** shows green text on black with scanlines and a soft glow, like an 80s terminal. Urgent notifications turn amber.
+- **Synthwave** shows neon pink and cyan on deep purple. Card edges and text glow, and a sunset line runs along the bottom of each card. Set how strongly they glow with the **Glow** slider. At 0 the glow is off.
+
+To switch from the terminal, run `omarchy-shell kudos.notifications.settings cardStyle retro`. Use `modern`, `system`, `retro`, or `synthwave`.
+
+<p align="center">
+  <img src="assets/screenshots/card-styles.png" alt="The same three notifications in the Modern, System, Retro and Synthwave card styles" width="820" />
+</p>
+
+### Bar icons and themes
+
+Choose Bell, Eye, or Radar in **Settings › Appearance**, or upload your own PNG or SVG. The bar updates immediately. To select Eye from the terminal, run `omarchy-shell kudos.notifications.settings barIcon eye`.
 
 Every icon shares the same four states: neutral at rest, theme accent plus a dot when unread (never red for ordinary notifications), accent plus a ring while an approval waits for you, and dimmed with a slash when muted. Right-click the bar icon to toggle Do Not Disturb.
 
 <p align="center">
-  <img src="assets/screenshots/settings-appearance.png" alt="WatchOut Settings Appearance pane showing the Bell, Eye, and Radar bar icon picker, 4-state preview strip, live card preview, and theme controls" width="820" />
+  <img src="assets/screenshots/settings-appearance.png" alt="Appearance settings with a live card preview and the Card style, Color mode and bar icon controls" width="820" />
 </p>
 
 ---
@@ -62,7 +73,7 @@ Receive events from GitHub, Stripe, CI pipelines, or any HTTP sender through an 
 - **Auth and filtering.** Protect each webhook with an HMAC-SHA256 signature or shared secret header, and filter deliveries on payload fields (`body.branch = main`, `headers.x-github-event exists`).
 
 <p align="center">
-  <img src="assets/screenshots/settings-webhooks.png" alt="WatchOut Settings Webhooks pane showing the listener toggle, one-click Tailscale Funnel button, custom address disclosure, and configured webhooks" width="820" />
+  <img src="assets/screenshots/settings-webhooks.png" alt="Webhooks settings with the listener, Start Funnel and New webhook controls" width="820" />
 </p>
 
 ---
@@ -72,7 +83,7 @@ Receive events from GitHub, Stripe, CI pipelines, or any HTTP sender through an 
 Rules in **Settings › Actions** match incoming notifications by source (any, desktop, one app, or webhooks), urgency, text or regex, and webhook payload filters. *Manual only* rules appear in the "..." menu of matching cards (history cards included). *Auto-run on arrival* rules fire automatically with per-rule cooldowns (default 10 s) and per-minute limits (default 6).
 
 <p align="center">
-  <img src="assets/screenshots/settings-actions.png" alt="WatchOut Settings Actions pane showing an automatic rule sending failed GitHub deploy webhooks to Default AI" width="820" />
+  <img src="assets/screenshots/settings-actions.png" alt="Actions settings with New rule and the buttons for installing example scripts" width="820" />
 </p>
 
 | Action | What it does |
@@ -127,10 +138,20 @@ Stdout can be empty (success) or one JSON object:
 Mute popups, sound, or both globally, per app, or per workspace page (`P1` to `P6`). Overlapping quiet schedules stack into clean lanes on the 24-hour timeline, and Focus allowlists let chosen apps break through.
 
 <p align="center">
-  <img src="assets/screenshots/settings-focus.png" alt="WatchOut Settings Focus and Workspaces pane showing stacked 24-hour schedule lanes and P1-P6 workspace mute controls" width="820" />
+  <img src="assets/screenshots/settings-focus.png" alt="Focus & Workspaces with two scheduled profiles and workspace controls" width="820" />
 </p>
 
 ---
+
+### Apps and WatchOut plugins
+
+In **Settings › Apps & Rules**, expand an app category to change how its notifications group or whether it can interrupt Focus.
+
+![Apps and Rules with an expanded category and per-app controls](assets/screenshots/settings-apps.png)
+
+In **Settings › Plugins**, import a WatchOut plugin from a JSON or ZIP file. The first enabled plugin with a matching override takes priority. A Python helper manages the packages, and each enabled Lua plugin runs in its own process.
+
+![Plugins settings with the Import plugin button](assets/screenshots/settings-plugins.png)
 
 ## Install
 
