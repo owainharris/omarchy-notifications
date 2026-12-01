@@ -326,6 +326,7 @@ Panel {
       readMark = svc ? svc.lastSeen : 0
       confirmClearPending = false
       if (svc) svc.markSeen()
+      if (svc) svc.maybeAutoSummarize()
       playOpen()
     } else {
       openAnimTimer.stop()
@@ -1250,7 +1251,159 @@ Panel {
         ink: root.themeInk
       }
 
-      // --------------------------------------------------- Grouped Notification List (NEW / EARLIER sections + quiet Clear all)
+      // --------------------------------------------------- Summarize + Clear all, pinned above the scrolling list so both are reachable without scrolling
+      Item {
+        id: listToolbar
+        objectName: "watchoutListToolbar"
+        visible: !root.settingsOpen && root.groups.length > 0 && !root.focusedGroup && root.entries.length > 0
+        width: parent.width
+        height: Style.space(28)
+
+        GhostPill {
+          objectName: "watchoutSummarize"
+          visible: root.svc && root.svc.aiSummaryMode !== "Off" && !summaryCard.visible
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          pad: Style.space(14)
+          glyph: "\u{f0674}"
+          label: strings.t("action.summarize")
+          onHit: if (root.svc) root.svc.summarizeAll()
+        }
+        GhostPill {
+          objectName: "watchoutClearAll"
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          pad: Style.space(14)
+          label: strings.t("action.clearAll")
+          danger: true
+          onHit: root.requestClearAll()
+        }
+      }
+
+      // --------------------------------------------------- AI summary (Omarchy's default agent, a few short lines)
+      Rectangle {
+        id: summaryCard
+        objectName: "watchoutAiSummary"
+        readonly property bool hasContent: !!root.svc && (root.svc.aiSummaryBusy || root.svc.aiSummaryText.length > 0 || root.svc.aiSummaryError.length > 0)
+        visible: listToolbar.visible && !!root.svc && root.svc.aiSummaryMode !== "Off" && hasContent
+        width: parent.width
+        height: summaryCol.implicitHeight + Style.space(24)
+        radius: Style.space(12)
+        color: root.themeCard
+        border.width: 1
+        border.color: root.themeBorder
+
+        Column {
+          id: summaryCol
+          x: Style.space(14)
+          y: Style.space(12)
+          width: parent.width - Style.space(28)
+          spacing: Style.space(6)
+
+          Item {
+            width: parent.width
+            height: Style.space(22)
+            Row {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "\u{f0674}"
+                color: root.themeAccentInk
+                font.family: root.iconFont
+                font.pixelSize: Style.font.bodySmall
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: strings.t("summary.title")
+                color: root.themeInk
+                font.family: root.uiFont
+                font.pixelSize: Style.font.bodySmall
+                font.weight: Font.DemiBold
+              }
+              Text {
+                visible: !!root.svc && root.svc.aiSummaryAgent.length > 0 && !root.svc.aiSummaryBusy
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "· " + (root.svc ? root.svc.aiSummaryAgent : "")
+                color: root.themeMutedInk
+                font.family: root.uiFont
+                font.pixelSize: Style.font.caption
+              }
+              Text {
+                visible: !!root.svc && root.svc.aiSummaryStale && !root.svc.aiSummaryBusy
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "· " + strings.t("summary.stale")
+                color: root.themeAccentInk
+                font.family: root.uiFont
+                font.pixelSize: Style.font.caption
+              }
+            }
+            Row {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
+              RoundBtn {
+                objectName: "watchoutSummaryRefresh"
+                visible: !!root.svc && !root.svc.aiSummaryBusy
+                width: Style.space(24)
+                glyph: "\u{f0450}"
+                label: strings.t("summary.refresh")
+                onHit: if (root.svc) root.svc.summarizeAll()
+              }
+              RoundBtn {
+                width: Style.space(24)
+                glyph: "\u{f0156}"
+                label: strings.t("summary.dismiss")
+                onHit: if (root.svc) root.svc.dismissAiSummary()
+              }
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: !!root.svc && root.svc.aiSummaryBusy
+            textFormat: Text.PlainText
+            text: strings.t("summary.busy")
+            color: root.themeMutedInk
+            font.family: root.uiFont
+            font.pixelSize: Style.font.bodySmall
+            SequentialAnimation on opacity {
+              running: summaryCard.visible && !!root.svc && root.svc.aiSummaryBusy
+              loops: Animation.Infinite
+              NumberAnimation { from: 1; to: 0.45; duration: 700; easing.type: Easing.InOutSine }
+              NumberAnimation { from: 0.45; to: 1; duration: 700; easing.type: Easing.InOutSine }
+            }
+          }
+          Text {
+            width: parent.width
+            visible: !!root.svc && !root.svc.aiSummaryBusy && root.svc.aiSummaryText.length > 0
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            lineHeight: 1.15
+            text: root.svc ? root.svc.aiSummaryText : ""
+            color: root.themeInk2
+            font.family: root.uiFont
+            font.pixelSize: Style.font.bodySmall
+          }
+          Text {
+            width: parent.width
+            visible: !!root.svc && !root.svc.aiSummaryBusy && root.svc.aiSummaryText.length === 0 && root.svc.aiSummaryError.length > 0
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: root.svc ? root.svc.aiSummaryError : ""
+            color: root.themeDangerInk
+            font.family: root.uiFont
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+      }
+
+      // --------------------------------------------------- Grouped Notification List (NEW / EARLIER sections)
       Flickable {
         id: groupFlick
         objectName: "watchoutCardGrid"
@@ -1355,18 +1508,6 @@ Panel {
                 onReplySubmitted: function(key, text) { if (root.svc) root.svc.sendReply(key, text) }
                 onOpenItemRequested: function(entry) { if (root.svc) root.svc.focusEntryApp(entry) }
               }
-            }
-          }
-
-          // Quiet Clear all text button at bottom of list
-          Item {
-            visible: root.entries.length > 0
-            width: parent.width
-            height: Style.space(32)
-            GhostPill {
-              anchors.centerIn: parent
-              label: strings.t("action.clearAll")
-              onHit: root.requestClearAll()
             }
           }
         }

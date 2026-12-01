@@ -862,3 +862,22 @@ test("installed apps classify into desktop categories, web apps, and terminal ut
   assert.deepEqual(Array.from(webOnly, g => g.id), ["web"])
   assert.equal(webOnly[0].apps.length, 3)
 })
+
+test("summary items flag approvals, skip media and track the notification set", () => {
+  const now = Date.UTC(2026, 11, 1, 9, 0)
+  const entries = [
+    { key: "a", revision: 1, app: "Cursor", summary: "Approve terminal command", body: "ls", ts: now - 9 * 3600000, live: true, actions: [{ id: "allow" }] },
+    { key: "b", revision: 2, app: "Spotify", summary: "Song", isMedia: true, ts: now },
+    { key: "c", revision: 1, app: "Mail", summary: "Server down", urgency: 2, ts: now - 30 * 60000 },
+  ]
+  const items = Policy.summaryItems(entries, now)
+  assert.equal(items.length, 2)
+  assert.equal(items[0].flag, "needs action")
+  assert.equal(items[0].ago, "9h ago")
+  assert.equal(items[1].flag, "urgent")
+  assert.equal(items[1].ago, "30m ago")
+  const before = Policy.summaryFingerprint(entries)
+  assert.equal(before, "a:1|c:1")
+  assert.notEqual(Policy.summaryFingerprint([{ key: "d", revision: 1 }, ...entries]), before)
+  assert.equal(Policy.summaryFingerprint(entries.slice().map(e => ({ ...e }))), before)
+})
