@@ -1561,6 +1561,55 @@ Item {
     }
   }
 
+  // AI summary at the top of the drawer. bin/summarize-notifications asks
+  // Omarchy's default agent for a few short lines in one headless, tool-less turn.
+  readonly property string summarizer: decodeURIComponent(Qt.resolvedUrl("bin/summarize-notifications").toString().replace(/^file:\/\//, ""))
+  readonly property string aiSummaryMode: Policy.normalizeAiSummary(design.aiSummary)
+  readonly property string aiSummaryFingerprint: Policy.summaryFingerprint(activeEntries)
+  readonly property int aiSummaryCount: Policy.summaryItems(activeEntries, 0).length
+  property string aiSummaryText: ""
+  property string aiSummaryError: ""
+  property string aiSummaryAgent: ""
+  property string aiSummaryFor: ""        // the notification set the text or error describes
+  property string aiSummaryRequestFor: ""
+  property bool aiSummaryBusy: false
+  readonly property bool aiSummaryStale: aiSummaryFor !== "" && aiSummaryFor !== aiSummaryFingerprint
+  onAiSummaryCountChanged: if (aiSummaryCount === 0) { aiSummaryText = ""; aiSummaryError = ""; aiSummaryFor = "" }
+
+  function summarizeAll() {
+    if (aiSummaryBusy || aiSummaryMode === "Off" || aiSummaryCount === 0) return
+    aiSummaryRequestFor = aiSummaryFingerprint
+    aiSummaryBusy = true
+    summaryProcess.command = [summarizer, JSON.stringify(Policy.summaryItems(activeEntries, Date.now()))]
+    summaryProcess.running = true
+  }
+  // Called when the drawer opens: summarize on its own once per notification set.
+  function maybeAutoSummarize() {
+    if (aiSummaryMode !== "Automatic" || aiSummaryCount < Policy.AI_SUMMARY_AUTO_MIN) return
+    if (aiSummaryFor === aiSummaryFingerprint) return
+    summarizeAll()
+  }
+  function dismissAiSummary() { aiSummaryText = ""; aiSummaryError = ""; aiSummaryFor = aiSummaryFingerprint }
+  Process {
+    id: summaryProcess
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var res = null
+        try { res = JSON.parse(String(text || "")) } catch (e) { res = null }
+        service.aiSummaryFor = service.aiSummaryRequestFor
+        if (res && res.ok) {
+          service.aiSummaryText = String(res.summary || "")
+          service.aiSummaryAgent = String(res.agentName || res.agent || "")
+          service.aiSummaryError = ""
+        } else {
+          service.aiSummaryError = res && res.error ? String(res.error) : "The summary failed."
+        }
+        service.aiSummaryBusy = false
+      }
+    }
+    onExited: function(code) { if (code !== 0 && service.aiSummaryBusy) { service.aiSummaryError = "The summary failed."; service.aiSummaryFor = service.aiSummaryRequestFor; service.aiSummaryBusy = false } }
+  }
+
   // Installed browser web app launchers ({id, name, icon, exec}), read only for
   // notifications from a site that has one (Teams, Outlook).
   function installedWebApps(host) {

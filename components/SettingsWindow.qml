@@ -5821,7 +5821,7 @@ FloatingWindow {
 
             Section {
               title: "Drawer & cards"
-              keywords: "drawer layout background opacity color open animation fan slide scale none density compact balanced airy border subtle"
+              keywords: "drawer layout ai summary summarize agent codex claude background opacity color open animation fan slide scale none density compact balanced airy border subtle"
               FlatRow {
                 title: "Drawer layout"
                 subtitle: win.d.drawerLayout === "Full screen"
@@ -5900,6 +5900,19 @@ FloatingWindow {
                     font.family: win.monoFont; font.pixelSize: Style.font.caption
                     font.features: ({ "tnum": 1 })
                   }
+                }
+              }
+              FlatRow {
+                objectName: "aiSummaryRow"
+                title: "AI summary"
+                subtitle: win.d.aiSummary === "Off" ? "No summary at the top of the drawer"
+                  : win.d.aiSummary === "Button" ? "A Summarize button at the top of the drawer asks your default agent"
+                  : "Your default agent sums up the drawer in a few words when it opens on " + Policy.AI_SUMMARY_AUTO_MIN + " or more notifications"
+                SegControl {
+                  objectName: "aiSummaryControl"
+                  options: Policy.AI_SUMMARY_MODES
+                  current: String(win.d.aiSummary || "Automatic")
+                  onPicked: function(v) { win.designField("aiSummary", v) }
                 }
               }
               FlatRow {
