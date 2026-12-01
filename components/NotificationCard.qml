@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import "../lib/Policy.js" as Policy
 import QtQuick.Controls
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -115,7 +116,13 @@ FocusScope {
   property bool copiedAll: false
   property string pressedEntryIdentity: ""
 
-  readonly property real cardRadius: Style.space(service && service.densityMetrics ? service.densityMetrics.radius : 12)
+  // Card style effects (Settings › Appearance › Card style).
+  readonly property bool retroStyle: !!(service && service.retroStyle)
+  readonly property bool synthwaveStyle: !!(service && service.synthwaveStyle)
+  readonly property bool glowing: !!(service && service.glow)
+  readonly property color glowColor: service && service.glow ? service.glowColor : "transparent"
+  readonly property real glowSpread: service && service.glowSpread !== undefined ? service.glowSpread : 0.4
+  readonly property real cardRadius: Style.space(service && service.cardRadiusPt !== undefined ? service.cardRadiusPt : 12)
   readonly property real inset: Style.space(service && service.densityMetrics ? service.densityMetrics.cardPadding : 14)
   readonly property bool floating: !isBanner && !!service && service.showDrawerBackground === false
   readonly property bool elevated: floating || isBanner
@@ -359,6 +366,24 @@ FocusScope {
     color: root.lightSurface ? Qt.rgba(0.08, 0.10, 0.20, 0.05) : Qt.rgba(0, 0, 0, 0.18)
   }
 
+  // Neon halo around the card in Retro and Synthwave.
+  Rectangle {
+    visible: root.glowing && root.glowSpread > 0
+    anchors.fill: cardRect
+    radius: root.cardRadius
+    color: "transparent"
+    border.width: Style.space(root.synthwaveStyle ? 1 + 5 * root.glowSpread : 2)
+    border.color: root.isCritical ? root.themeDangerInk : root.glowColor
+    opacity: root.synthwaveStyle ? Math.min(1, 0.25 + root.glowSpread) : (cardHover.hovered || root.activeFocus ? 0.8 : 0.55)
+    layer.enabled: visible && root.glowSpread > 0
+    layer.effect: MultiEffect {
+      blurEnabled: true
+      blur: 1.0
+      blurMax: Math.round(4 + 52 * root.glowSpread)
+      autoPaddingEnabled: true
+    }
+  }
+
   Rectangle {
     id: cardRect
     anchors.left: parent.left
@@ -374,7 +399,7 @@ FocusScope {
     border.width: {
       if (root.activeFocus) return 2
       if (root.isCritical || root.isApprovalCard || root.elevated || root.lightSurface) return 1
-      return (root.service && root.service.design && root.service.design.border === "None") ? 0 : 1
+      return (root.service && root.service.design && root.service.design.border === "None" && root.service.cardStyle === "modern") ? 0 : 1
     }
     border.color: {
       if (root.activeFocus) return Util.alpha(root.themeAccentInk, 0.65)
@@ -390,17 +415,6 @@ FocusScope {
 
     HoverHandler {
       id: cardHover
-    }
-
-    // Critical left rail: clipped cleanly inside card radius.
-    Rectangle {
-      visible: root.isCritical
-      x: 0
-      y: Style.space(10)
-      height: parent.height - Style.space(20)
-      width: Style.space(3)
-      radius: Style.space(2)
-      color: root.themeDangerInk
     }
 
     MouseArea {
@@ -426,10 +440,22 @@ FocusScope {
 
     Column {
       id: contentCol
-      x: root.inset + (root.isCritical ? Style.space(4) : 0)
+      x: root.inset
       y: root.inset
-      width: parent.width - 2 * root.inset - (root.isCritical ? Style.space(4) : 0)
+      width: parent.width - 2 * root.inset
       spacing: Style.space(6)
+      // Phosphor or neon bloom on text and controls.
+      layer.enabled: root.glowing && root.glowSpread > 0
+      layer.effect: MultiEffect {
+        shadowEnabled: root.glowSpread > 0
+        shadowColor: root.glowColor
+        shadowBlur: root.synthwaveStyle ? Math.min(1, 0.25 + root.glowSpread) : 0.45
+        shadowOpacity: root.synthwaveStyle ? Math.min(1, 0.2 + root.glowSpread) : 0.8
+        shadowHorizontalOffset: 0
+        shadowVerticalOffset: 0
+        blurMax: root.synthwaveStyle ? Math.round(4 + 28 * root.glowSpread) : 10
+        autoPaddingEnabled: true
+      }
 
       // Row 1: 22px app tile + app name + tag/stack count + fixed top-right timestamp
       // with hover/focus-within action cluster (✦ ··· ×) appearing just left of the timestamp.
@@ -607,7 +633,7 @@ FocusScope {
               id: titleText
               width: parent.width - (compactChildMeta.visible ? compactChildMeta.implicitWidth + Style.space(8) : 0)
               textFormat: Text.PlainText
-              text: String(entry.summary || "")
+              text: (root.retroStyle && entry.summary ? "> " : "") + String(entry.summary || "")
               color: (root.unread || root.isInteractive || root.isCritical || root.isBanner) ? root.textPrimary : root.textSecondary
               font.family: root.uiFont
               font.pixelSize: Style.font.body
@@ -1285,6 +1311,40 @@ FocusScope {
             onHit: root.runRule(modelData)
           }
         }
+      }
+    }
+
+    // Retro: CRT scanlines over the whole card.
+    Canvas {
+      visible: root.retroStyle
+      anchors.fill: parent
+      onWidthChanged: requestPaint()
+      onHeightChanged: requestPaint()
+      onVisibleChanged: if (visible) requestPaint()
+      onPaint: {
+        var ctx = getContext("2d")
+        ctx.reset()
+        if (!visible) return
+        ctx.fillStyle = "rgba(0, 0, 0, 0.32)"
+        for (var y = 1; y < height; y += 3) ctx.fillRect(0, y, width, 1)
+      }
+    }
+
+    // Synthwave: a sunset line along the bottom edge.
+    Rectangle {
+      visible: root.synthwaveStyle && !toastProgressBar.visible
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.leftMargin: root.cardRadius
+      anchors.rightMargin: root.cardRadius
+      anchors.bottom: parent.bottom
+      height: Style.space(2)
+      gradient: Gradient {
+        orientation: Gradient.Horizontal
+        GradientStop { position: 0.0; color: "#36f9f6" }
+        GradientStop { position: 0.45; color: "#ff7edb" }
+        GradientStop { position: 0.8; color: "#f97e72" }
+        GradientStop { position: 1.0; color: "#fede5d" }
       }
     }
 

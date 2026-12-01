@@ -162,6 +162,19 @@ test("v3 density presets normalize cleanly and migrate legacy cardPadding", () =
   assert.ok(Policy.contrastRatio({ r: 192/255, g: 202/255, b: 245/255 }, { r: 33/255, g: 34/255, b: 46/255 }) > 9.5)
 })
 
+test("card style defaults to Modern and accepts the four styles", () => {
+  assert.equal(Policy.normalizeDesign({}).cardStyle, "modern")
+  assert.equal(Policy.normalizeDesign({ cardStyle: "Retro" }).cardStyle, "retro")
+  assert.equal(Policy.normalizeDesign({ cardStyle: " synthwave " }).cardStyle, "synthwave")
+  assert.equal(Policy.normalizeDesign({ cardStyle: "system" }).cardStyle, "system")
+  assert.equal(Policy.normalizeDesign({ cardStyle: "vaporwave" }).cardStyle, "modern")
+  assert.equal(Policy.normalizeDesign({}).glowAmount, 60)
+  assert.equal(Policy.normalizeDesign({ glowAmount: 140 }).glowAmount, 100)
+  assert.equal(Policy.normalizeDesign({ glowAmount: -3 }).glowAmount, 0)
+  assert.equal(Policy.normalizeDesign({ glowAmount: "40" }).glowAmount, 60)
+  assert.deepEqual([...Policy.CARD_STYLES], ["modern", "system", "retro", "synthwave"])
+})
+
 test("validate custom roles and round-trip RGB", () => {
   const d = Policy.normalizeDesign({mode:"Custom",panel:"red",primary:"#AbC012"})
   assert.equal(d.mode,"Custom")
