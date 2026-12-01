@@ -103,7 +103,7 @@ FocusScope {
 
   readonly property bool isLive: !!entry.live
   readonly property bool isCursorApproval: Policy.isCursorApproval(entry)
-  readonly property bool isCritical: !isCursorApproval && Number(entry.urgency || 1) === 2
+  readonly property bool isCritical: Policy.isCriticalAlert(entry)
   readonly property bool hasActions: !!(entry && entry.actions && entry.actions.length > 0)
   readonly property bool hasInlineReply: !!entry.hasInlineReply
   readonly property var codes: (entry && entry.codes && entry.codes.length !== undefined) ? entry.codes : []

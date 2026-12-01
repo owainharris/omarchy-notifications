@@ -94,6 +94,14 @@ test("Cursor hook requests remain identifiable after history reload", () => {
   assert.equal(Policy.isCursorApproval({ ...entry, app: "Editor", desktopEntry: "editor" }), false)
 })
 
+test("Cursor input reminders do not show the critical alert treatment", () => {
+  const reminder = { app: "Cursor", summary: "Input needed • Approvals inbox", urgency: 2 }
+  assert.equal(Policy.isCriticalAlert(reminder), false)
+  assert.equal(Policy.isCursorApproval(reminder), false)
+  assert.equal(Policy.isCriticalAlert({ ...reminder, summary: "Extension host crashed" }), true)
+  assert.equal(Policy.isCriticalAlert({ ...reminder, app: "System" }), true)
+})
+
 test("Cursor 9 independent approvals stack by default and coalesce only when opted in", () => {
   const now = 1_700_000_000_000
   const pol = Policy.defaultPolicy()
