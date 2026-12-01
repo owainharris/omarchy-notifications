@@ -188,12 +188,13 @@ FocusScope {
   }
 
   // V3 Action button: primary (accent fill + dark surface ink), neutral (S3 fill + ink1),
-  // textOnly (quiet text button), dangerSoft (soft danger wash + danger ink), or ghost icon.
+  // textOnly (quiet text button), accentSoft (soft accent wash + accent ink),
+  // dangerSoft (soft danger wash + danger ink), or ghost icon.
   component V3Btn: Rectangle {
     id: btn
     property string glyph: ""
     property string label: ""
-    property string variant: "neutral" // primary | neutral | text | dangerSoft | icon
+    property string variant: "neutral" // primary | neutral | text | accentSoft | dangerSoft | icon
     property bool active: false
     // Horizontal padding, and a square glyph-only form for tight rows.
     property real hpad: variant === "text" ? Style.space(10) : Style.space(22)
@@ -208,13 +209,17 @@ FocusScope {
     radius: isIcon ? Style.space(6) : Style.space(7)
     color: {
       if (variant === "primary") return btnHover.hovered ? root.themeAccentHover : root.themeAccentInk
+      if (variant === "accentSoft") return btnHover.hovered
+        ? Qt.tint(root.accentSoft, Util.alpha(root.themeAccentInk, 0.14))
+        : Qt.tint(root.accentSoft, Util.alpha(root.themeAccentInk, 0.05))
       if (variant === "dangerSoft") return btnHover.hovered ? Qt.tint(root.dangerSoft, Util.alpha(root.themeDangerInk, 0.08)) : root.dangerSoft
       if (variant === "text") return btnHover.hovered ? Util.alpha(root.textPrimary, 0.06) : "transparent"
       if (isIcon) return (active || btnHover.hovered) ? root.surfaceSelectedBg : "transparent"
       return (active || btnHover.hovered) ? Qt.tint(root.surfaceSelectedBg, Util.alpha(root.textPrimary, 0.06)) : root.surfaceSelectedBg
     }
-    border.width: btn.activeFocus ? 2 : 0
-    border.color: Util.alpha(root.themeAccentInk, 0.65)
+    border.width: btn.activeFocus ? 2 : (variant === "accentSoft" ? 1 : 0)
+    border.color: btn.activeFocus ? Util.alpha(root.themeAccentInk, 0.65)
+      : Util.alpha(root.themeAccentInk, root.lightSurface ? 0.36 : 0.42)
     Accessible.role: Accessible.Button
     Accessible.name: label
     Behavior on color { ColorAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
@@ -232,6 +237,7 @@ FocusScope {
         textFormat: Text.PlainText
         text: btn.glyph
         color: btn.variant === "primary" ? root.themeOnAccent
+          : btn.variant === "accentSoft" ? root.themeAccentInk
           : btn.variant === "dangerSoft" ? root.themeDangerInk
           : btn.isIcon ? (btn.active ? root.themeAccentInk : btnHover.hovered ? root.textPrimary : root.textMuted)
           : root.textPrimary
@@ -247,12 +253,13 @@ FocusScope {
         textFormat: Text.PlainText
         text: btn.label
         color: btn.variant === "primary" ? root.themeOnAccent
+          : btn.variant === "accentSoft" ? root.themeAccentInk
           : btn.variant === "dangerSoft" ? root.themeDangerInk
           : btn.variant === "text" ? (btnHover.hovered ? root.textPrimary : root.textSecondary)
           : root.textPrimary
         font.family: root.uiFont
         font.pixelSize: Style.font.bodySmall
-        font.weight: btn.variant === "primary" ? Font.DemiBold : Font.Medium
+        font.weight: (btn.variant === "primary" || btn.variant === "accentSoft") ? Font.DemiBold : Font.Medium
       }
     }
     HoverHandler { id: btnHover; cursorShape: Qt.PointingHandCursor }
@@ -920,134 +927,196 @@ FocusScope {
         }
       }
 
-      // Send-to-AI inline composer (opened via hover ✦ or ··· menu). Every part is
-      // drawn from the active card style's palette and font, so it matches Modern,
-      // System, Retro and Synthwave alike. The action row's Cancel closes it.
+      // Send-to-AI inline composer (opened via hover ✦ or ··· menu). Sits flush on the
+      // card between quiet hairline rules so fields don't stack inside a dark well.
+      // Every color comes from the active card style's palette.
       Rectangle {
         id: composer
         objectName: "sendToAiComposer"
         visible: root.composing
         width: parent.width
-        height: composerCol.implicitHeight + Style.space(24)
-        radius: Math.max(0, Math.min(root.cardRadius - Style.space(4), Style.space(10)))
-        color: root.wellBg
-        border.width: 1
-        border.color: root.borderLine
-        readonly property real fieldH: Style.space(32)
-        readonly property real fieldRadius: Math.max(0, Math.min(radius - Style.space(2), Style.space(7)))
+        height: composerCol.implicitHeight + Style.space(22)
+        radius: 0
+        color: "transparent"
+        border.width: 0
+        readonly property real fieldH: Style.space(34)
+        readonly property real pickerH: Style.space(26)
+        readonly property real fieldRadius: root.cardRadius > 0 ? Math.min(root.cardRadius - Style.space(4), Style.space(7)) : 0
+        readonly property color ruleColor: root.retroStyle
+          ? Util.alpha(root.textPrimary, 0.28)
+          : Util.alpha(root.textPrimary, 0.09)
+        readonly property color fieldFill: Qt.tint(root.surfaceBg, Util.alpha(root.textPrimary, root.lightSurface ? 0.035 : 0.05))
+        readonly property color fieldHoverFill: Qt.tint(root.surfaceBg, Util.alpha(root.textPrimary, root.lightSurface ? 0.06 : 0.08))
+        readonly property color fieldFocusFill: root.lightSurface ? root.surfaceBg : Qt.tint(fieldFill, Util.alpha(root.themeAccentInk, 0.05))
+        readonly property color restBorder: root.retroStyle ? Util.alpha(root.textPrimary, 0.28) : root.borderLine
+        readonly property color focusBorder: root.retroStyle
+          ? Util.alpha(root.themeAccentInk, 0.72)
+          : Util.alpha(root.themeAccentInk, root.lightSurface ? 0.60 : 0.55)
+
+        // Quiet hairlines bracketing the inline compose zone on the card.
+        Rectangle {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.topMargin: Style.space(2)
+          height: 1
+          color: composer.ruleColor
+        }
+        Rectangle {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: Style.space(2)
+          height: 1
+          color: composer.ruleColor
+        }
 
         Column {
           id: composerCol
-          x: Style.space(12)
-          y: Style.space(12)
-          width: parent.width - Style.space(24)
+          x: 0
+          y: Style.space(11)
+          width: parent.width
           spacing: Style.space(8)
 
-          Row {
+          Item {
+            id: composerHeader
             width: parent.width
-            spacing: Style.space(6)
-            Text {
+            height: Math.max(composer.pickerH, composerTitleRow.implicitHeight)
+
+            Row {
+              id: composerTitleRow
+              anchors.left: parent.left
+              anchors.right: picker.left
+              anchors.rightMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: "\u{f0674}"
-              color: root.themeAccentInk
-              font.family: root.iconFont
-              font.pixelSize: Style.font.bodySmall
+              spacing: Style.space(6)
+              clip: true
+
+              Text {
+                id: composerGlyph
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "\u{f0674}"
+                color: root.themeAccentInk
+                font.family: root.iconFont
+                font.pixelSize: Style.font.bodySmall
+              }
+              Text {
+                id: composerTitle
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.t("action.sendToAi", "Send to AI")
+                color: root.textPrimary
+                font.family: root.uiFont
+                font.pixelSize: Style.font.bodySmall
+                font.weight: Font.DemiBold
+              }
+              Text {
+                visible: !!entry.sourcePage && entry.sourcePage !== "unknown"
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, composerTitleRow.width - composerGlyph.implicitWidth - composerTitle.implicitWidth - Style.space(12))
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: "· " + (entry.sourcePage || "")
+                color: root.textMuted
+                font.family: root.uiFont
+                font.pixelSize: Style.font.caption
+              }
             }
-            Text {
+
+            ComboBox {
+              id: picker
+              anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: root.t("action.sendToAi", "Send to AI")
-              color: root.textPrimary
-              font.family: root.uiFont
-              font.pixelSize: Style.font.bodySmall
-              font.weight: Font.DemiBold
-            }
-            Text {
-              visible: !!entry.sourcePage && entry.sourcePage !== "unknown"
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: "· " + (entry.sourcePage || "")
-              color: root.textMuted
+              width: Math.min(Math.max(Style.space(76), Math.ceil(pickerMetrics.advanceWidth) + leftPadding + rightPadding + Style.space(4)), Math.round(composerHeader.width * 0.54))
+              height: composer.pickerH
+              model: root.skills
               font.family: root.uiFont
               font.pixelSize: Style.font.caption
-            }
-          }
-
-          ComboBox {
-            id: picker
-            width: parent.width
-            height: composer.fieldH
-            model: root.skills
-            font.family: root.uiFont
-            font.pixelSize: Style.font.bodySmall
-            Accessible.name: "Skill"
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(30)
-            contentItem: Text {
-              textFormat: Text.PlainText
-              verticalAlignment: Text.AlignVCenter
-              elide: Text.ElideRight
-              text: picker.displayText === "None" || picker.currentIndex < 0
+              Accessible.name: "Skill"
+              leftPadding: Style.space(9)
+              rightPadding: Style.space(24)
+              readonly property string displayLabel: picker.displayText === "None" || picker.currentIndex < 0
                 ? root.t("composer.noSkill", "No skill") : root.t("composer.skill", "Skill") + ": " + picker.displayText
-              color: picker.currentIndex > 0 ? root.textPrimary : root.textMuted
-              font: picker.font
-            }
-            indicator: Text {
-              x: picker.width - width - Style.space(10)
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: picker.popup.visible ? "\u{f0143}" : "\u{f0140}"
-              color: root.textMuted
-              font.family: root.iconFont
-              font.pixelSize: Style.font.body
-            }
-            background: Rectangle {
-              radius: composer.fieldRadius
-              color: pickerHover.hovered ? root.surfaceHoverBg : root.surfaceBg
-              border.width: picker.visualFocus || picker.popup.visible ? 2 : 1
-              border.color: picker.visualFocus || picker.popup.visible ? root.themeAccentInk : root.borderLine
-              HoverHandler { id: pickerHover; cursorShape: Qt.PointingHandCursor }
-            }
-            delegate: ItemDelegate {
-              required property var modelData
-              required property int index
-              width: ListView.view ? ListView.view.width : picker.width
-              height: Style.space(28)
-              highlighted: picker.highlightedIndex === index
+              TextMetrics {
+                id: pickerMetrics
+                font: picker.font
+                text: picker.displayLabel
+              }
               contentItem: Text {
-                leftPadding: Style.space(6)
                 textFormat: Text.PlainText
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
-                text: modelData === "None" ? root.t("composer.noSkill", "No skill") : modelData
-                color: picker.currentIndex === index ? root.themeAccentInk : root.textPrimary
-                font.family: root.uiFont
+                text: picker.displayLabel
+                color: picker.currentIndex > 0 ? root.themeAccentInk : root.textMuted
+                font: picker.font
+              }
+              indicator: Text {
+                x: picker.width - width - Style.space(7)
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: picker.popup.visible ? "\u{f0143}" : "\u{f0140}"
+                color: picker.currentIndex > 0 ? root.themeAccentInk : root.textMuted
+                font.family: root.iconFont
                 font.pixelSize: Style.font.bodySmall
               }
               background: Rectangle {
-                radius: Math.max(0, composer.fieldRadius - Style.space(2))
-                color: parent.highlighted ? root.surfaceHoverBg : "transparent"
-              }
-            }
-            popup: Popup {
-              y: picker.height + Style.space(4)
-              width: picker.width
-              height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, Style.space(176))
-              padding: Style.space(4)
-              popupType: Popup.Item
-              contentItem: ListView {
-                clip: true
-                implicitHeight: contentHeight
-                model: picker.popup.visible ? picker.delegateModel : null
-                currentIndex: picker.highlightedIndex
-                boundsBehavior: Flickable.StopAtBounds
-              }
-              background: Rectangle {
                 radius: composer.fieldRadius
-                color: root.surfaceBg
+                color: picker.currentIndex > 0
+                  ? (pickerHover.hovered ? Qt.tint(root.accentSoft, Util.alpha(root.themeAccentInk, 0.08)) : root.accentSoft)
+                  : (pickerHover.hovered || picker.popup.visible ? composer.fieldHoverFill : composer.fieldFill)
                 border.width: 1
-                border.color: root.borderLine
+                border.color: (picker.visualFocus || picker.popup.visible)
+                  ? composer.focusBorder
+                  : (picker.currentIndex > 0 ? root.accentLine : composer.restBorder)
+                Behavior on color { ColorAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
+                Behavior on border.color { ColorAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
+                HoverHandler { id: pickerHover; cursorShape: Qt.PointingHandCursor }
+              }
+              delegate: ItemDelegate {
+                required property var modelData
+                required property int index
+                width: ListView.view ? ListView.view.width : picker.popup.availableWidth
+                height: Style.space(28)
+                highlighted: picker.highlightedIndex === index
+                contentItem: Text {
+                  leftPadding: Style.space(6)
+                  textFormat: Text.PlainText
+                  verticalAlignment: Text.AlignVCenter
+                  elide: Text.ElideRight
+                  text: modelData === "None" ? root.t("composer.noSkill", "No skill") : modelData
+                  color: picker.currentIndex === index ? root.themeAccentInk : root.textPrimary
+                  font.family: root.uiFont
+                  font.pixelSize: Style.font.bodySmall
+                  font.weight: picker.currentIndex === index ? Font.Medium : Font.Normal
+                }
+                background: Rectangle {
+                  radius: Math.max(0, composer.fieldRadius - Style.space(2))
+                  color: parent.highlighted
+                    ? Qt.tint(root.surfaceBg, Util.alpha(root.textPrimary, root.lightSurface ? 0.06 : 0.11))
+                    : "transparent"
+                }
+              }
+              popup: Popup {
+                x: picker.width - width
+                y: picker.height + Style.space(4)
+                width: Math.max(picker.width, Math.min(composer.width, Style.space(220)))
+                height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, Style.space(176))
+                padding: Style.space(4)
+                popupType: Popup.Item
+                contentItem: ListView {
+                  clip: true
+                  implicitHeight: contentHeight
+                  model: picker.popup.visible ? picker.delegateModel : null
+                  currentIndex: picker.highlightedIndex
+                  boundsBehavior: Flickable.StopAtBounds
+                }
+                background: Rectangle {
+                  radius: composer.fieldRadius
+                  color: root.lightSurface ? root.surfaceBg : Qt.tint(root.surfaceBg, Util.alpha(root.textPrimary, 0.04))
+                  border.width: 1
+                  border.color: root.retroStyle ? Util.alpha(root.textPrimary, 0.35) : Util.alpha(root.textPrimary, 0.14)
+                }
               }
             }
           }
@@ -1070,9 +1139,11 @@ FocusScope {
             Accessible.name: "Instruction for AI"
             background: Rectangle {
               radius: composer.fieldRadius
-              color: root.surfaceBg
-              border.width: instruction.activeFocus ? 2 : 1
-              border.color: instruction.activeFocus ? root.themeAccentInk : root.borderLine
+              color: instruction.activeFocus ? composer.fieldFocusFill : composer.fieldFill
+              border.width: 1
+              border.color: instruction.activeFocus ? composer.focusBorder : composer.restBorder
+              Behavior on color { ColorAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
+              Behavior on border.color { ColorAnimation { duration: root.motion(110); easing.type: Easing.OutCubic } }
             }
             Keys.onReturnPressed: function(event) { event.accepted = true; root.sendToAgent() }
             Keys.onEnterPressed: function(event) { event.accepted = true; root.sendToAgent() }
@@ -1089,7 +1160,7 @@ FocusScope {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: root.t("composer.hint", "Enter to send · Esc to cancel")
-              color: root.textDim
+              color: Util.alpha(root.textMuted, 0.85)
               font.family: root.uiFont
               font.pixelSize: Style.font.caption
               elide: Text.ElideRight
@@ -1097,7 +1168,8 @@ FocusScope {
             V3Btn {
               id: composerSend
               anchors.right: parent.right
-              variant: "primary"
+              variant: "accentSoft"
+              radius: composer.fieldRadius
               glyph: "\u{f0674}"
               label: root.t("composer.send", "Send")
               opacity: !discover.running && picker.currentIndex >= 0 ? 1 : 0.5
