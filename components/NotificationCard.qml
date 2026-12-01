@@ -920,44 +920,156 @@ FocusScope {
         }
       }
 
-      // Send-to-AI inline composer (opened via hover ✦ or ··· menu)
+      // Send-to-AI inline composer (opened via hover ✦ or ··· menu). Every part is
+      // drawn from the active card style's palette and font, so it matches Modern,
+      // System, Retro and Synthwave alike. The action row's Cancel closes it.
       Rectangle {
+        id: composer
+        objectName: "sendToAiComposer"
         visible: root.composing
         width: parent.width
-        height: composerCol.implicitHeight + Style.space(16)
-        radius: Style.space(8)
+        height: composerCol.implicitHeight + Style.space(24)
+        radius: Math.max(0, Math.min(root.cardRadius - Style.space(4), Style.space(10)))
         color: root.wellBg
         border.width: 1
-        border.color: root.accentLine
+        border.color: root.borderLine
+        readonly property real fieldH: Style.space(32)
+        readonly property real fieldRadius: Math.max(0, Math.min(radius - Style.space(2), Style.space(7)))
+
         Column {
           id: composerCol
-          x: Style.space(10)
-          y: Style.space(8)
-          width: parent.width - Style.space(20)
-          spacing: Style.space(6)
-          Text {
+          x: Style.space(12)
+          y: Style.space(12)
+          width: parent.width - Style.space(24)
+          spacing: Style.space(8)
+
+          Row {
             width: parent.width
-            textFormat: Text.PlainText
-            text: "Send to AI · Page " + (entry.sourcePage || "unknown")
-            color: root.themeAccentInk
+            spacing: Style.space(6)
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "\u{f0674}"
+              color: root.themeAccentInk
+              font.family: root.iconFont
+              font.pixelSize: Style.font.bodySmall
+            }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.t("action.sendToAi", "Send to AI")
+              color: root.textPrimary
+              font.family: root.uiFont
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.DemiBold
+            }
+            Text {
+              visible: !!entry.sourcePage && entry.sourcePage !== "unknown"
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "· " + (entry.sourcePage || "")
+              color: root.textMuted
+              font.family: root.uiFont
+              font.pixelSize: Style.font.caption
+            }
+          }
+
+          ComboBox {
+            id: picker
+            width: parent.width
+            height: composer.fieldH
+            model: root.skills
             font.family: root.uiFont
             font.pixelSize: Style.font.bodySmall
-            font.weight: Font.DemiBold
-            elide: Text.ElideRight
+            Accessible.name: "Skill"
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(30)
+            contentItem: Text {
+              textFormat: Text.PlainText
+              verticalAlignment: Text.AlignVCenter
+              elide: Text.ElideRight
+              text: picker.displayText === "None" || picker.currentIndex < 0
+                ? root.t("composer.noSkill", "No skill") : root.t("composer.skill", "Skill") + ": " + picker.displayText
+              color: picker.currentIndex > 0 ? root.textPrimary : root.textMuted
+              font: picker.font
+            }
+            indicator: Text {
+              x: picker.width - width - Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: picker.popup.visible ? "\u{f0143}" : "\u{f0140}"
+              color: root.textMuted
+              font.family: root.iconFont
+              font.pixelSize: Style.font.body
+            }
+            background: Rectangle {
+              radius: composer.fieldRadius
+              color: pickerHover.hovered ? root.surfaceHoverBg : root.surfaceBg
+              border.width: picker.visualFocus || picker.popup.visible ? 2 : 1
+              border.color: picker.visualFocus || picker.popup.visible ? root.themeAccentInk : root.borderLine
+              HoverHandler { id: pickerHover; cursorShape: Qt.PointingHandCursor }
+            }
+            delegate: ItemDelegate {
+              required property var modelData
+              required property int index
+              width: ListView.view ? ListView.view.width : picker.width
+              height: Style.space(28)
+              highlighted: picker.highlightedIndex === index
+              contentItem: Text {
+                leftPadding: Style.space(6)
+                textFormat: Text.PlainText
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                text: modelData === "None" ? root.t("composer.noSkill", "No skill") : modelData
+                color: picker.currentIndex === index ? root.themeAccentInk : root.textPrimary
+                font.family: root.uiFont
+                font.pixelSize: Style.font.bodySmall
+              }
+              background: Rectangle {
+                radius: Math.max(0, composer.fieldRadius - Style.space(2))
+                color: parent.highlighted ? root.surfaceHoverBg : "transparent"
+              }
+            }
+            popup: Popup {
+              y: picker.height + Style.space(4)
+              width: picker.width
+              height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, Style.space(176))
+              padding: Style.space(4)
+              popupType: Popup.Item
+              contentItem: ListView {
+                clip: true
+                implicitHeight: contentHeight
+                model: picker.popup.visible ? picker.delegateModel : null
+                currentIndex: picker.highlightedIndex
+                boundsBehavior: Flickable.StopAtBounds
+              }
+              background: Rectangle {
+                radius: composer.fieldRadius
+                color: root.surfaceBg
+                border.width: 1
+                border.color: root.borderLine
+              }
+            }
           }
-          ComboBox { id: picker; width: parent.width; model: root.skills; popup.height: Style.space(168); popup.popupType: Popup.Item; Accessible.name: "Skill" }
+
           TextField {
             id: instruction
             width: parent.width
+            height: composer.fieldH
             maximumLength: 4000
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            verticalAlignment: TextInput.AlignVCenter
             color: root.textPrimary
             placeholderTextColor: root.textMuted
+            selectionColor: root.accentSoft
+            selectedTextColor: root.textPrimary
             font.family: root.uiFont
             font.pixelSize: Style.font.bodySmall
-            placeholderText: "What should the AI do? (Enter to send)…"
+            placeholderText: root.t("composer.placeholder", "What should the AI do?")
             Accessible.name: "Instruction for AI"
             background: Rectangle {
-              radius: Style.space(6)
+              radius: composer.fieldRadius
               color: root.surfaceBg
               border.width: instruction.activeFocus ? 2 : 1
               border.color: instruction.activeFocus ? root.themeAccentInk : root.borderLine
@@ -966,19 +1078,30 @@ FocusScope {
             Keys.onEnterPressed: function(event) { event.accepted = true; root.sendToAgent() }
             Keys.onEscapePressed: root.composing = false
           }
-          Row {
-            spacing: Style.space(6)
-            V3Btn {
-              variant: "primary"
-              glyph: "\u{f0674}"
-              label: "Send to AI"
-              opacity: !discover.running && picker.currentIndex >= 0 ? 1 : 0.5
-              onHit: root.sendToAgent()
+
+          Item {
+            width: parent.width
+            height: composerSend.height
+            Text {
+              anchors.left: parent.left
+              anchors.right: composerSend.left
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.t("composer.hint", "Enter to send · Esc to cancel")
+              color: root.textDim
+              font.family: root.uiFont
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
             }
             V3Btn {
-              variant: "text"
-              label: "Cancel"
-              onHit: root.composing = false
+              id: composerSend
+              anchors.right: parent.right
+              variant: "primary"
+              glyph: "\u{f0674}"
+              label: root.t("composer.send", "Send")
+              opacity: !discover.running && picker.currentIndex >= 0 ? 1 : 0.5
+              onHit: root.sendToAgent()
             }
           }
         }

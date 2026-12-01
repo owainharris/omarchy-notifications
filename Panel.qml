@@ -137,6 +137,7 @@ Panel {
   property string muteTargetAppKey: ""
   property string muteTargetAppName: ""
   property bool confirmClearPending: false
+  readonly property bool summaryShown: summaryCard.visible
   // Drill-in: when set, the drawer shows only this group, cascading its cards in.
   property string focusedGroupKey: ""
   property double now: Date.now()
@@ -456,6 +457,22 @@ Panel {
   }
 
   // ------------------------------------------------------------- header building blocks (V3: borderless ghost icons, neutral S3 scope)
+  // Summarize with AI: asks Omarchy's default agent for a few short lines about
+  // the drawer. A second click hides a summary that is still current.
+  component SummaryBtn: RoundBtn {
+    objectName: "watchoutSummarize"
+    readonly property bool shown: root.summaryShown && !!root.svc && root.svc.aiSummaryText.length > 0 && !root.svc.aiSummaryStale
+    visible: !!root.svc && root.svc.aiSummaryMode !== "Off" && root.svc.aiSummaryCount > 0
+    glyph: "\u{f0674}"
+    label: root.svc && root.svc.aiSummaryBusy ? strings.t("summary.busyShort") : strings.t("action.summarize")
+    on: root.summaryShown
+    onHit: {
+      if (!root.svc || root.svc.aiSummaryBusy) return
+      if (shown) root.svc.dismissAiSummary()
+      else root.svc.summarizeAll()
+    }
+  }
+
   component RoundBtn: Rectangle {
     id: rb
     property string glyph: ""
@@ -766,6 +783,7 @@ Panel {
           anchors.verticalCenter: parent.verticalCenter
           spacing: Style.space(4)
           ScopeSeg {}
+          SummaryBtn {}
           RoundBtn {
             glyph: root.muted ? "\u{f009b}" : "\u{f0594}"
             label: root.muted ? String(root.statusSummary.label || "Focus active") : "Focus"
@@ -833,6 +851,7 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(4)
             ScopeSeg {}
+            SummaryBtn {}
             RoundBtn {
               glyph: root.muted ? "\u{f009b}" : "\u{f0594}"
               label: root.muted ? String(root.statusSummary.label || "Focus active") : "Focus"
@@ -1251,7 +1270,7 @@ Panel {
         ink: root.themeInk
       }
 
-      // --------------------------------------------------- Summarize + Clear all, pinned above the scrolling list so both are reachable without scrolling
+      // --------------------------------------------------- Clear all, pinned above the scrolling list so it is reachable without scrolling
       Item {
         id: listToolbar
         objectName: "watchoutListToolbar"
@@ -1259,16 +1278,6 @@ Panel {
         width: parent.width
         height: Style.space(28)
 
-        GhostPill {
-          objectName: "watchoutSummarize"
-          visible: root.svc && root.svc.aiSummaryMode !== "Off" && !summaryCard.visible
-          anchors.left: parent.left
-          anchors.verticalCenter: parent.verticalCenter
-          pad: Style.space(14)
-          glyph: "\u{f0674}"
-          label: strings.t("action.summarize")
-          onHit: if (root.svc) root.svc.summarizeAll()
-        }
         GhostPill {
           objectName: "watchoutClearAll"
           anchors.right: parent.right
