@@ -199,6 +199,35 @@ ShellRoot {
         root.report.apps.removable = !!(row && row.removable)
         root.report.apps.ruleLabel = svc.policy.apps["my backup script"] ? svc.policy.apps["my backup script"].label : ""
         root.shot("v4-apps")
+        sw.navigateTo("actions")
+        sw.newActionRule()
+        sw.setAct("name", "Picker test")
+        sw.setAct("source", "app")
+        sw.pickActionSource()
+        root.stage = 730
+        return
+      }
+      case 730: {
+        if (!sw.actDraft.appKey) return
+        if (sw.actDraft.appKey !== "picker-web") return root.fail("web app picker lost the desktop ID")
+        sw.pickActionSource()
+        root.stage = 7301
+        return
+      }
+      case 7301: {
+        if (sw.actDraft.appKey === "picker-web") return
+        var built = sw.actionRuleFromDraft(sw.actDraft)
+        if (!built.rule || built.rule.match.appKey !== "my backup script") return root.fail("sender picker lost the service ID")
+        sw.setAct("source", "webhook")
+        sw.setAct("webhookId", "previous-hook")
+        sw.pickActionSource()
+        root.stage = 7302
+        return
+      }
+      case 7302: {
+        if (sw.actDraft.webhookId !== "") return
+        sw.closeActionEditor()
+        sw.navigateTo("apps")
         root.stage = 731
         return
       }
@@ -325,6 +354,28 @@ def main():
             p = tmp / "bin" / noop
             p.write_text("#!/bin/sh\nexit 0\n")
             p.chmod(0o755)
+
+        applications = tmp / "data" / "applications"
+        applications.mkdir()
+        (applications / "picker-web.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Picker Web\nExec=omarchy-launch-webapp https://example.test\n"
+        )
+        picker = tmp / "bin" / "omarchy-menu-select"
+        picker.write_text("""#!/usr/bin/env python3
+import sys
+from pathlib import Path
+flag = Path(__file__).with_suffix('.picked')
+if sys.argv[1] == 'Choose webhook':
+    suffix = 'Any webhook'
+elif flag.exists():
+    suffix = 'Services & other senders · my backup script'
+else:
+    suffix = 'Web apps · picker-web'
+    flag.touch()
+row = next(option for option in sys.argv[2:] if option.endswith(suffix))
+print(row.split('\\t', 1)[1])
+""")
+        picker.chmod(0o755)
 
         result = tmp / "result.json"
         shell = tmp / "shell.qml"

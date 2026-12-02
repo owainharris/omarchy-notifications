@@ -508,6 +508,72 @@ FloatingWindow {
     for (var i = 0; i < apps.length; i++) if (apps[i].seen) seen[apps[i].appKey] = true
     return installedList.filter(function(a) { return !seen[a.appKey] })
   }
+  readonly property var actionSenders: {
+    var rows = []
+    for (var app of installedList)
+      rows.push({key: app.appKey, name: app.appName, group: Policy.appGroupLabel(app.group)})
+
+    // Webhook-only senders have their own source selector.
+    var desktopKeys = Object.create(null)
+    for (var entry of (service && service.entries || [])) {
+      if (!Policy.entrySource(entry))
+        desktopKeys[Policy.normalizeAppKey(entry.desktopEntry, entry.app)] = true
+    }
+    var configured = service && service.policy && service.policy.apps || {}
+    for (var sender of yourApps) {
+      if (!installedKeys[sender.appKey] && (desktopKeys[sender.appKey] || Object.prototype.hasOwnProperty.call(configured, sender.appKey)))
+        rows.push({key: sender.appKey, name: sender.appName, group: strings.t("actions.source.senders")})
+    }
+    return rows
+  }
+
+  function senderName(key) {
+    var row = actionSenders.find(function(s) { return s.key === key })
+    return row ? row.name : key
+  }
+
+  function pickActionSource() {
+    if (!actDraft || sourcePicker.running) return
+    var webhook = actDraft.source === "webhook"
+    var rows = webhook ? [{key: "", name: strings.t("actions.source.anyWebhook"), group: ""}]
+      .concat(webhookItems.map(function(h) { return {key: h.id, name: h.name, group: ""} })) : actionSenders
+    if (!rows.length) return
+    var options = []
+    var keys = Object.create(null)
+    for (var row of rows) {
+      var label = String(row.name || row.key).replace(/[\x00-\x1f\x7f]/g, " ").trim()
+      var detail = [row.group, row.key].filter(Boolean).join(" · ").replace(/[\x00-\x1f\x7f]/g, " ")
+      var value = detail ? label + "\t" + detail : label
+      keys[value] = row.key
+      options.push("\t" + value)
+    }
+    sourcePicker.keys = keys
+    sourcePicker.draftId = actDraft.id
+    sourcePicker.source = actDraft.source
+    sourcePicker.command = ["omarchy-menu-select", strings.t(webhook ? "actions.source.pickWebhook" : "actions.source.pickSender")].concat(options)
+    sourcePicker.running = true
+  }
+
+  Process {
+    id: sourcePicker
+    property var keys: ({})
+    property string draftId: ""
+    property string source: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var value = text.replace(/\r?\n$/, "")
+        if (win.actDraft && win.actDraft.id === sourcePicker.draftId && win.actDraft.source === sourcePicker.source
+            && Object.prototype.hasOwnProperty.call(sourcePicker.keys, value))
+          win.setAct(sourcePicker.source === "webhook" ? "webhookId" : "appKey", sourcePicker.keys[value])
+      }
+    }
+    onExited: function(code) {
+      if (code > 1 && win.actDraft && win.actDraft.id === draftId && win.actDraft.source === source)
+        win.actFormError = strings.t("actions.source.menuError")
+    }
+  }
+
   property string appFilter: ""
   readonly property var filteredInstalledRows: {
     var q = appFilter.trim().toLowerCase()
@@ -730,6 +796,7 @@ FloatingWindow {
 
   function openActionDraft(d) {
     releaseHookFocus()
+    sourcePicker.draftId = ""
     actDraft = d
     actArmed = ""
     actFormError = ""
@@ -751,6 +818,7 @@ FloatingWindow {
 
   function closeActionEditor() {
     releaseHookFocus()
+    sourcePicker.draftId = ""
     actDraft = null
     actArmed = ""
     actFormError = ""
@@ -909,9 +977,7 @@ FloatingWindow {
     }
     // Custom text inherits the rule's own source, app and urgency, so it tests the text match.
     var urg = { low: 0, normal: 1, critical: 2 }
-    var appName = actDraft.appKey
-    var apps = service && service.knownApps ? service.knownApps : []
-    for (var j = 0; j < apps.length; j++) if (apps[j].appKey === actDraft.appKey) appName = apps[j].appName
+    var appName = senderName(actDraft.appKey)
     return {
       key: "settings-test", origin: "", actionEvidence: [],
       app: actDraft.source === "app" ? appName : "Test",
@@ -973,9 +1039,7 @@ FloatingWindow {
       when = strings.t("actions.source.webhook")
       for (var i = 0; i < webhookItems.length; i++) if (webhookItems[i].id === m.webhookId) when = String(webhookItems[i].name)
     } else if (m.source === "app") {
-      when = m.appKey
-      var apps = service && service.knownApps ? service.knownApps : []
-      for (var j = 0; j < apps.length; j++) if (apps[j].appKey === m.appKey) when = String(apps[j].appName)
+      when = senderName(m.appKey)
     }
     var urgencyLabels = { low: strings.t("actions.urgency.low"), normal: strings.t("actions.urgency.normal"), critical: strings.t("actions.urgency.critical") }
     if (urgencyLabels[m.urgency]) when += " · " + urgencyLabels[m.urgency]
@@ -4996,41 +5060,40 @@ FloatingWindow {
                     current: actEdCol.d.source
                     onPicked: function(v) { win.setAct("source", v) }
                   }
-                  Flow {
+                  Row {
                     visible: actEdCol.d.source === "app"
                     width: parent.width
-                    spacing: Style.space(6)
-                    Repeater {
-                      model: win.service ? win.service.knownApps : []
-                      delegate: PickChip {
-                        required property var modelData
-                        label: String(modelData.appName || modelData.appKey)
-                        selected: actEdCol.d.appKey === String(modelData.appKey)
-                        onPicked: win.setAct("appKey", String(modelData.appKey))
-                      }
+                    spacing: Style.space(8)
+                    ActionBtn {
+                      id: chooseSender
+                      label: strings.t("actions.source.pickSender")
+                      interactive: win.actionSenders.length > 0 && !sourcePicker.running
+                      onClicked: win.pickActionSource()
                     }
-                    FieldLabel {
-                      visible: !win.service || !win.service.knownApps || win.service.knownApps.length === 0
-                      height: Style.space(26); verticalAlignment: Text.AlignVCenter
-                      text: strings.t("actions.source.noApps")
+                    BoundInput {
+                      width: parent.width - chooseSender.width - parent.spacing
+                      placeholder: strings.t("actions.source.senderId")
+                      boundText: actEdCol.d.appKey
+                      onEdited: function(v) { win.setAct("appKey", v.trim() ? Policy.normalizeAppKey(v, "") : "") }
                     }
                   }
-                  Flow {
+                  Row {
                     visible: actEdCol.d.source === "webhook"
                     width: parent.width
-                    spacing: Style.space(6)
-                    PickChip {
-                      label: strings.t("actions.source.anyWebhook")
-                      selected: actEdCol.d.webhookId === ""
-                      onPicked: win.setAct("webhookId", "")
+                    spacing: Style.space(8)
+                    ActionBtn {
+                      id: chooseWebhook
+                      label: strings.t("actions.source.pickWebhook")
+                      interactive: !sourcePicker.running
+                      onClicked: win.pickActionSource()
                     }
-                    Repeater {
-                      model: win.webhookItems
-                      delegate: PickChip {
-                        required property var modelData
-                        label: String(modelData.name || "Webhook")
-                        selected: actEdCol.d.webhookId === String(modelData.id)
-                        onPicked: win.setAct("webhookId", String(modelData.id))
+                    FieldLabel {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: parent.width - chooseWebhook.width - parent.spacing
+                      elide: Text.ElideRight
+                      text: {
+                        var hook = win.webhookItems.find(function(h) { return h.id === actEdCol.d.webhookId })
+                        return hook ? hook.name : actEdCol.d.webhookId || strings.t("actions.source.anyWebhook")
                       }
                     }
                   }
