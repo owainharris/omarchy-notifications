@@ -68,6 +68,8 @@ Every icon shares the same four states: neutral at rest, theme accent plus a dot
 
 ### Webhooks with one-click Tailscale Funnel
 
+[Set up and test a webhook](docs/webhooks.md), including public delivery through Tailscale Funnel.
+
 Receive events from GitHub, Stripe, CI pipelines, or any HTTP sender through an opt-in loopback listener powered by systemd socket activation (0 idle RAM, wakes only on HTTP POST).
 
 - **One-click public access.** Press **Start Funnel** in **Settings › Webhooks** to publish the listener over Tailscale Funnel. WatchOut picks the first free Funnel port (`10000`, `8443`, `443`) so your existing tailnet services keep running, and fills in the public address automatically.

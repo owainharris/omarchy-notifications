@@ -4039,6 +4039,11 @@ FloatingWindow {
             Section {
               first: true
               title: "Connection"
+              headerActions: ActionBtn {
+                label: "Webhook guide"
+                ghost: true
+                onClicked: Qt.openUrlExternally("https://github.com/owainharris/omarchy-notifications/blob/main/docs/webhooks.md")
+              }
               keywords: "listener tailscale funnel public address base url internet advanced"
               StatusRow {
                 readonly property bool enabledInPolicy: !!(win.service && win.service.webhooksEnabled)
