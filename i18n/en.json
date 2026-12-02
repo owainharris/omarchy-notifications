@@ -217,6 +217,7 @@
   "actions.ai.instruction": "Instruction for the AI",
   "actions.ai.skill": "Skill · optional",
   "actions.ai.skillPlaceholder": "No skill",
+  "actions.ai.autoHint": "Matching arrivals send the fields in your instruction to your default AI automatically.",
   "actions.ai.approvalHint": "Only the fields you insert are sent, as quoted data rather than instructions. Each run waits for your approval on the card and here, and is dropped after 60 seconds.",
   "actions.script.pick": "Script",
   "actions.script.bundled": "bundled",

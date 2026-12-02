@@ -251,6 +251,15 @@ test('manual and automatic work share cooldown and rolling limit', async () => {
   assert.equal(s.runAction('k','build'),'')
 })
 
+test('automatic AI dispatches without an approval', async () => {
+  const {s,jobs} = await serviceHarness(rule({autoRun:true,action:{type:'default-ai',template:'Explain {{body}}'}}))
+  s.entries = [note]
+  s.automaticActions(note)
+  assert.equal(s.actionApprovals.length,0)
+  assert.equal(jobs.length,1)
+  assert.equal(jobs[0].body.trigger.mode,'automatic')
+})
+
 test('AI approvals expire outside the worker slots and recheck edited rules', async () => {
   const {s,jobs,advance} = await serviceHarness(rule({action:{type:'default-ai',template:'Explain {{summary}}'}}))
   s.entries = [note]

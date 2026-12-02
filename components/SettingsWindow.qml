@@ -5270,7 +5270,7 @@ FloatingWindow {
                       }
                     }
                   }
-                  FieldLabel { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("actions.ai.approvalHint") }
+                  FieldLabel { width: parent.width; wrapMode: Text.WordWrap; text: strings.t(actEdCol.d.autoRun ? "actions.ai.autoHint" : "actions.ai.approvalHint") }
                 }
 
                 // Custom script

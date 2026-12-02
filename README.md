@@ -92,7 +92,7 @@ Rules in **Settings › Actions** match incoming notifications by source (any, d
 
 | Action | What it does |
 | --- | --- |
-| **Default AI** | Sends an instruction to `omarchy-agent-prompt` with an optional skill. Only the fields referenced in your template (`{{summary}}`, `{{body}}`, `{{app}}`, `{{source}}`) are passed as quoted JSON. Every run asks for approval on the card or in Settings and expires after 60 seconds. |
+| **Default AI** | Sends an instruction to `omarchy-agent-prompt` with an optional skill. Only the fields referenced in your template (`{{summary}}`, `{{body}}`, `{{app}}`, `{{source}}`) are passed as quoted JSON. Auto-run sends matching arrivals immediately, subject to the rule’s rate limits. Manually triggered runs ask for approval and expire after 60 seconds. |
 | **Custom script** | Runs your own `0700` executable in `$XDG_DATA_HOME/watchout/actions` with notification JSON on stdin and optional result JSON on stdout. |
 | **Forward webhook** | POSTs a templated JSON payload to an `http(s)` endpoint with optional write-only `0600` secret headers (`https://` required except loopback). |
 | **Copy to clipboard** | Copies a rendered template such as `{{summary}} · {{body}}` via `wl-copy`. |

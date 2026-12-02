@@ -323,7 +323,7 @@ Item {
     if (actionQueue.length + actionApprovals.length >= 32) return rejected(mode,"Action queue full.")
     var n = Actions.notification(e,Policy.normalizeAppKey(e.desktopEntry,e.app))
     var j = {key:e.key,rule:JSON.parse(JSON.stringify(r)),notification:n,mode:mode,runId:"a-" + now + "-" + (++actionSequence)}
-    if (Actions.descriptor(r.action.type).requiresApproval) {
+    if (mode === "manual" && Actions.descriptor(r.action.type).requiresApproval) {
       j.approvalId = j.runId
       j.prompt = Actions.aiPrompt(r.action,n)
       j.expiresAt = now + 60000
