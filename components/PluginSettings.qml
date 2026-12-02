@@ -194,8 +194,17 @@ Column {
           font.pixelSize: Style.font.caption
         }
       }
-      // Accent text action at section level (matches V3 Settings)
+      Action {
+        anchors.right: importButton.left
+        anchors.rightMargin: Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        variant: "text"
+        text: "Plugin guide"
+        Accessible.description: "Open the WatchOut plugin authoring guide on GitHub"
+        onClicked: Qt.openUrlExternally("https://github.com/owainharris/omarchy-notifications/blob/main/examples/plugins/README.md")
+      }
       Rectangle {
+        id: importButton
         activeFocusOnTab: true
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
