@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict'
 const http = require('node:http')
+const { pipeline } = require('node:stream/promises')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
@@ -39,7 +40,7 @@ async function dispatch(item, ctx, rules, origin) {
   const mapped = Object.fromEntries(Object.entries(item.mapping).map(([key, tpl]) => [key, engine.renderTemplate(tpl, ctx)]))
   const name = engine.renderTemplate(item.name, {})
   const urgency = ['critical','low'].includes(mapped.urgency) ? mapped.urgency : 'normal'
-  const args = ['send', '--app=' + (mapped.app || name), '--urgency=' + urgency, '--group=' + mapped.groupKey,
+  const args = ['--app=' + (mapped.app || name), '--urgency=' + urgency, '--group=' + mapped.groupKey,
     '--category=x-watchout.webhook']
   const evidence = rules.filter(r => r.enabled && r.match.filters.length && engine.evaluateFilters(r.match.filters,ctx))
     .map(r => ({ruleId:r.id, fingerprint:actions.fingerprint(r.match)}))
@@ -50,7 +51,8 @@ async function dispatch(item, ctx, rules, origin) {
   if (/^P?[1-6]$/i.test(mapped.workspace)) args.push('--page=' + mapped.workspace.slice(-1))
   if (/^[a-z0-9_-][\w.-]{0,127}$/i.test(mapped.icon)) args.push('--icon=' + mapped.icon)
   args.push('--', mapped.summary || name, mapped.body)
-  await execFile(path.join(__dirname, 'omarchy-notify'), args, {timeout: 6000})
+  const delivery = execFile(path.join(__dirname, 'omarchy-notify'), ['send-stdin'], {timeout: 6000})
+  await Promise.all([pipeline([Buffer.from(JSON.stringify(args))], delivery.child.stdin), delivery])
 }
 async function handle(req, res) {
   if (req.method !== 'POST') return respond(res, 405)

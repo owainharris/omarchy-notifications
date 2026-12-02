@@ -88,7 +88,7 @@
   "time.min": "%1m ago",
   "time.hour": "%1h ago",
   "time.yesterday": "Yesterday",
-  "tagline": "Beyond notifications.",
+  "tagline": "Notifications of tomorrow",
   "bar.tooltip.asks": {
     "one": "%1 prompt needs your response",
     "other": "%1 prompts need your response"
