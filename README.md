@@ -250,6 +250,15 @@ bin/webhook-ctl funnel-stop    # turns off only WatchOut's Funnel
 
 ## Compatibility and portability
 
+WatchOut uses Omarchy's Quickshell, Hyprland and session D-Bus. Its QML imports Qt Quick 6.11. The helpers use these additional tools:
+
+| Feature | Dependencies |
+| --- | --- |
+| Notification CLI and package chooser | Python 3 and PyGObject (Arch package `python-gobject`). The chooser also needs a desktop FileChooser portal. |
+| WatchOut plugin packages | Python 3 for the host. Executable packages also use `lua` and `setpriv` from `util-linux`. |
+| Action rules and incoming webhooks | Node.js. The opt-in HTTP listener uses systemd user socket activation. Tailscale is optional for public delivery. |
+| Notification sounds | PipeWire's `pw-play` and a supported sound file. |
+
 WatchOut detects optional tools at startup and hides or degrades features cleanly when they are absent (`wl-copy`, `hyprpicker`, `tailscale`, `omarchy-agent-prompt`, and `kudos.pages` are all optional). Teams and Outlook web-app notifications match whichever browser launcher is installed in `~/.local/share/applications`.
 
 <details>
@@ -285,3 +294,7 @@ All three icon families (`bell`, `eye`, `radar`) are defined in `lib/Brand.js` a
 ### Write a WatchOut plugin
 
 Start with [Quiet Player or Build Desk](examples/plugins/README.md) for a working rule, Lua subscriptions, host-rendered controls and a global shortcut.
+
+## License
+
+WatchOut is distributed under the [MIT License](LICENSE).
