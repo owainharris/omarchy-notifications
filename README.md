@@ -1,7 +1,8 @@
 <div align="center">
   <img src="assets/watchout-banner.png" alt="WatchOut for Omarchy. Beyond notifications." width="100%" />
   <p>
-    <strong>Approve commands, reply to messages, and run scripts from your Omarchy notification drawer.</strong>
+    <strong>Notifications of tomorrow</strong><br />
+    Bring in external webhooks and turn notifications and events into automated actions.
   </p>
   <p>
     <a href="manifest.json"><img src="assets/badges/omarchy.svg" alt="Omarchy shell plugin" /></a>

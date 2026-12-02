@@ -4,8 +4,8 @@
   "name": "WatchOut",
   "version": "1.1.0",
   "author": "kudos",
-  "description": "An extensible notification center for Omarchy that turns incoming events into actions, from clipboard and AI handoffs to webhooks and custom scripts.",
-  "tagline": "Beyond notifications.",
+  "description": "Bring in external webhooks and turn notifications and events into automated actions. Run a script, send a build failure to AI, or forward an alert.",
+  "tagline": "Notifications of tomorrow",
   "categories": [
     "Notifications",
     "Productivity",
