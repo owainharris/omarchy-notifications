@@ -4,3 +4,17 @@ __pycache__/
 *.bak.*
 .DS_Store
 node_modules/
+
+# Local environment, keys, and WatchOut runtime data
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+webhook-secrets.json
+webhook-samples/
+webhook-capture.json
+policy.json
+history.jsonl
+action-secrets/
