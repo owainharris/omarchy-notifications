@@ -4,7 +4,7 @@
   "name": "WatchOut",
   "version": "1.1.0",
   "author": "kudos",
-  "description": "Bring in external webhooks and turn notifications and events into automated actions. Run a script, send a build failure to AI, or forward an alert.",
+  "description": "Turn incoming webhooks and desktop notifications into automated actions. Capture a sample payload, map its fields to a notification, and match rules by sender, urgency or text. Have AI explain a failed build, run a local script, copy a field to your clipboard, or forward the event to another webhook. Receive events locally or use Tailscale Funnel for public HTTPS delivery. The drawer groups alerts by app and lets you reply, snooze or approve requests inline.",
   "tagline": "Notifications of tomorrow",
   "categories": [
     "Notifications",
