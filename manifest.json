@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kudos.notifications",
   "name": "WatchOut",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "kudos",
   "description": "Turn incoming webhooks and desktop notifications into automated actions. Capture a sample payload, map its fields to a notification, and match rules by sender, urgency or text. Have AI explain a failed build, run a local script, copy a field to your clipboard, or forward the event to another webhook. Receive events locally or use Tailscale Funnel for public HTTPS delivery. The drawer groups alerts by app and lets you reply, snooze or approve requests inline.",
   "tagline": "Notifications of tomorrow",

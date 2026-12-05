@@ -457,6 +457,19 @@ Panel {
   }
 
   // ------------------------------------------------------------- header building blocks (V3: borderless ghost icons, neutral S3 scope)
+  readonly property bool canClearAll: !settingsOpen && groups.length > 0 && !focusedGroup && entries.length > 0
+
+  component ClearAllBtn: RoundBtn {
+    objectName: "watchoutClearAll"
+    visible: root.canClearAll
+    glyph: "\u{f01b4}"
+    label: strings.t("action.clearAll")
+    ToolTip.visible: clearHover.hovered
+    ToolTip.text: label
+    HoverHandler { id: clearHover }
+    onHit: root.requestClearAll()
+  }
+
   // Summarize with AI: asks Omarchy's default agent for a few short lines about
   // the drawer. A second click hides a summary that is still current.
   component SummaryBtn: RoundBtn {
@@ -758,6 +771,8 @@ Panel {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
+            width: Math.max(0, Math.min(implicitWidth, parent.width - (dockedCount.visible ? dockedCount.implicitWidth + parent.spacing : 0)))
+            elide: Text.ElideRight
             text: "Notifications"
             color: root.themeInk
             font.family: root.uiFont
@@ -765,6 +780,7 @@ Panel {
             font.weight: Font.DemiBold
           }
           Text {
+            id: dockedCount
             visible: root.newCount > 0
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -783,6 +799,7 @@ Panel {
           anchors.verticalCenter: parent.verticalCenter
           spacing: Style.space(4)
           ScopeSeg {}
+          ClearAllBtn {}
           SummaryBtn {}
           RoundBtn {
             glyph: root.muted ? "\u{f009b}" : "\u{f0594}"
@@ -826,6 +843,8 @@ Panel {
             Text {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
+              width: Math.max(0, Math.min(implicitWidth, parent.width - (floatCount.visible ? floatCount.implicitWidth + parent.spacing : 0)))
+              elide: Text.ElideRight
               text: "Notifications"
               color: root.themeInk
               font.family: root.uiFont
@@ -833,6 +852,7 @@ Panel {
               font.weight: Font.DemiBold
             }
             Text {
+              id: floatCount
               visible: root.newCount > 0
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
@@ -851,6 +871,7 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(4)
             ScopeSeg {}
+            ClearAllBtn {}
             SummaryBtn {}
             RoundBtn {
               glyph: root.muted ? "\u{f009b}" : "\u{f0594}"
@@ -1270,31 +1291,12 @@ Panel {
         ink: root.themeInk
       }
 
-      // --------------------------------------------------- Clear all, pinned above the scrolling list so it is reachable without scrolling
-      Item {
-        id: listToolbar
-        objectName: "watchoutListToolbar"
-        visible: !root.settingsOpen && root.groups.length > 0 && !root.focusedGroup && root.entries.length > 0
-        width: parent.width
-        height: Style.space(28)
-
-        GhostPill {
-          objectName: "watchoutClearAll"
-          anchors.right: parent.right
-          anchors.verticalCenter: parent.verticalCenter
-          pad: Style.space(14)
-          label: strings.t("action.clearAll")
-          danger: true
-          onHit: root.requestClearAll()
-        }
-      }
-
       // --------------------------------------------------- AI summary (Omarchy's default agent, a few short lines)
       Rectangle {
         id: summaryCard
         objectName: "watchoutAiSummary"
         readonly property bool hasContent: !!root.svc && (root.svc.aiSummaryBusy || root.svc.aiSummaryText.length > 0 || root.svc.aiSummaryError.length > 0)
-        visible: listToolbar.visible && !!root.svc && root.svc.aiSummaryMode !== "Off" && hasContent
+        visible: root.canClearAll && !!root.svc && root.svc.aiSummaryMode !== "Off" && hasContent
         width: parent.width
         height: summaryCol.implicitHeight + Style.space(24)
         radius: Style.space(12)
