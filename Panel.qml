@@ -1060,13 +1060,16 @@ Panel {
 
         Column {
           id: emptyCol
-          width: parent.width
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: Math.max(0, parent.width - 2 * Style.space(20))
           topPadding: Style.space(28)
           bottomPadding: Style.space(28)
           spacing: Style.space(4)
 
           Text {
-            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: root.searching ? strings.t("empty.filtered") : strings.t("empty.title")
             color: root.themeInk
@@ -1077,7 +1080,9 @@ Panel {
 
           Text {
             visible: !root.searching
-            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: strings.t("empty.subtitle")
             color: root.themeMutedInk
